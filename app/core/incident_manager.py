@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 
 from app.database.connection import create_session_factory
 from app.database.models import Incident
+from app.database.detection_storage import persist_unique_detection
 from app.detectors.alert_correlator import AlertCorrelator
 from app.detectors.threat_scorer import ThreatScorer
 
@@ -28,6 +29,10 @@ class IncidentManager:
         self.thresholds = config.thresholds.model_dump()
         self.window_seconds = config.monitoring.window_seconds
         self.session_factory = create_session_factory(engine)
+        self.alert_max_records = config.telemetry.alert_max_records
+        self.threat_score_max_records = (
+            config.telemetry.threat_score_max_records
+        )
 
     @staticmethod
     def _utc(value):
@@ -413,6 +418,16 @@ class IncidentManager:
             "simulation_mode": True,
         }
 
+    def _persist_detection(self, session, data, incident_id=None):
+        """Stage telemetry within the incident write transaction."""
+        return persist_unique_detection(
+            session,
+            data,
+            incident_id=incident_id,
+            alert_max_records=self.alert_max_records,
+            threat_score_max_records=self.threat_score_max_records,
+        )
+
     def process(self, result):
         """Validate and persist one correlated alert."""
 
@@ -451,7 +466,13 @@ class IncidentManager:
                         or incident.status != "open"
                     ):
                         response = self._response("skipped_low")
-                        session.rollback()
+
+                        if elapsed < 0:
+                            session.rollback()
+                        else:
+                            self._persist_detection(session, data)
+                            session.commit()
+
                         return response
 
                     if elapsed < 0:
@@ -486,7 +507,8 @@ class IncidentManager:
                     or elapsed != 0
                 ):
                     response = self._response("skipped_low")
-                    session.rollback()
+                    self._persist_detection(session, data)
+                    session.commit()
                     return response
 
                 active = (
@@ -539,6 +561,13 @@ class IncidentManager:
                     action = "created"
 
                 session.flush()
+
+                self._persist_detection(
+                    session,
+                    data,
+                    incident_id=incident.id,
+                )
+
                 response = self._response(action, incident)
                 session.commit()
 

@@ -53,6 +53,44 @@ class StorageSettings(BaseModel):
     logs: str
 
 
+class TelemetrySettings(BaseModel):
+    """Bounded monitoring telemetry configuration."""
+
+    alert_max_records: int = Field(
+        default=100000,
+        strict=True,
+        ge=1,
+        le=1000000,
+    )
+
+    threat_score_max_records: int = Field(
+        default=100000,
+        strict=True,
+        ge=1,
+        le=1000000,
+    )
+
+    file_event_max_records: int = Field(
+        default=100000,
+        strict=True,
+        ge=1,
+        le=1000000,
+    )
+
+    process_interval_seconds: int = Field(
+        default=30,
+        strict=True,
+        ge=1,
+        le=3600,
+    )
+    process_max_records: int = Field(
+        default=100000,
+        strict=True,
+        ge=1,
+        le=1000000,
+    )
+
+
 class RDRSConfig(BaseModel):
     app: AppSettings
     monitoring: MonitoringSettings
@@ -60,6 +98,9 @@ class RDRSConfig(BaseModel):
     weights: WeightSettings
     severity: SeveritySettings
     storage: StorageSettings
+    telemetry: TelemetrySettings = Field(
+        default_factory=TelemetrySettings
+    )
 
 
 def load_config(

@@ -33,6 +33,7 @@ def test_database_tables(db_engine):
         "incidents",
         "alerts",
         "response_authorizations",
+        "threat_scores",
     }
 
 

@@ -10,7 +10,7 @@ from sqlalchemy import select, text
 from app.core.config import load_config
 from app.core.incident_manager import IncidentManager
 from app.database.connection import initialize_database
-from app.database.models import Incident, Alert
+from app.database.models import Incident, Alert, ThreatScore
 from app.detectors.alert_correlator import AlertCorrelator
 from app.detectors.cpu_detector import CPUDetector
 
@@ -192,7 +192,7 @@ def test_standalone_low_severity(
     assert response["simulation_mode"] is True
 
     assert get_incidents(manager) == []
-    assert get_alerts(manager) == []
+    assert_detection_telemetry(manager, [(result["threat_score"], "low", None)])
 
 
 def test_warning_incident_creation(
@@ -232,7 +232,7 @@ def test_warning_incident_creation(
         result["evidence"]
     )
 
-    assert get_alerts(manager) == []
+    assert_detection_telemetry(manager, [(40, "warning", incident.id)])
 
 
 def test_warning_to_critical_escalation(
@@ -1703,6 +1703,7 @@ def test_transaction_failure_rollback(
         )
 
     before = incident_snapshot(manager)
+    telemetry_before = telemetry_snapshot(manager)
     injected = []
 
     def fail_after_write(
@@ -1742,7 +1743,7 @@ def test_transaction_failure_rollback(
 
     assert len(injected) == 1
     assert incident_snapshot(manager) == before
-    assert get_alerts(manager) == []
+    assert telemetry_snapshot(manager) == telemetry_before
 
     # Verify that processing recovers after rollback.
     response = manager.process(result)
@@ -1761,6 +1762,14 @@ def test_transaction_failure_rollback(
     )
 
     assert len(get_incidents(manager)) == 1
+
+    incident_id = response["incident_id"]
+    expected = [(40, "warning", incident_id)]
+
+    if existing_incident:
+        expected.append((70, "critical", incident_id))
+
+    assert_detection_telemetry(manager, expected)
 
     with manager.session_factory() as session:
         assert session.execute(
@@ -1818,7 +1827,7 @@ def test_incident_persistence_after_reopen(
         manager = IncidentManager(config, reopened)
 
         assert incident_snapshot(manager) == before
-        assert get_alerts(manager) == []
+        assert_detection_telemetry(manager, [(40, "warning", first["incident_id"]), (70, "critical", first["incident_id"])])
 
         incident = get_incidents(manager)[0]
 
@@ -1980,7 +1989,7 @@ def test_incident_escalation_after_reopen(
 
         assert incident_snapshot(manager) == before
         assert len(get_incidents(manager)) == 1
-        assert get_alerts(manager) == []
+        assert_detection_telemetry(manager, [(40, "warning", first["incident_id"]), (70, "critical", first["incident_id"]), (95, "critical", first["incident_id"])])
 
         with manager.session_factory() as session:
             assert session.execute(
@@ -2204,6 +2213,7 @@ def test_invalid_persisted_merge_evidence_age(
         session.commit()
 
     before = incident_snapshot(manager)
+    telemetry_before = telemetry_snapshot(manager)
 
     incoming = independent_result(
         config, "mass_renames"
@@ -2216,8 +2226,9 @@ def test_invalid_persisted_merge_evidence_age(
     )
 
     assert incident_snapshot(manager) == before
+    assert telemetry_snapshot(manager) == telemetry_before
     assert len(get_incidents(manager)) == 1
-    assert get_alerts(manager) == []
+    assert_detection_telemetry(manager, [(40, "warning", first["incident_id"])])
 
     with manager.session_factory() as session:
         assert session.execute(
@@ -2271,3 +2282,57 @@ def test_integer_process_creation_time(
     ]
 
     assert type(identity[1]) is float
+
+
+def telemetry_snapshot(manager):
+    with manager.session_factory() as session:
+        return tuple(
+            [
+                tuple(
+                    getattr(row, column.name)
+                    for column in model.__table__.columns
+                )
+                for row in session.scalars(
+                    select(model).order_by(model.id)
+                )
+            ]
+            for model in (Alert, ThreatScore)
+        )
+
+
+def assert_detection_telemetry(manager, expected):
+    with manager.session_factory() as session:
+        alerts = session.scalars(
+            select(Alert).order_by(Alert.id)
+        ).all()
+
+        scores = session.scalars(
+            select(ThreatScore).order_by(ThreatScore.id)
+        ).all()
+
+        assert len(alerts) == len(scores) == len(expected)
+
+        assert sorted(
+            (s.score, s.severity, s.incident_id or 0)
+            for s in scores
+        ) == sorted(
+            (score, severity, incident_id or 0)
+            for score, severity, incident_id in expected
+        )
+
+        fingerprints = set()
+
+        for alert, score in zip(alerts, scores):
+            assert alert.timestamp == score.timestamp
+            assert alert.severity == score.severity
+            assert alert.incident_id == score.incident_id
+            assert alert.acknowledged is False
+            assert score.simulation_mode is True
+            assert isinstance(score.fingerprint, str)
+            assert len(score.fingerprint) == 64
+            assert all(
+                c in "0123456789abcdef"
+                for c in score.fingerprint
+            )
+            assert score.fingerprint not in fingerprints
+            fingerprints.add(score.fingerprint)

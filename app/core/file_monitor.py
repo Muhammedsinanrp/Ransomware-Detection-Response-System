@@ -1,5 +1,12 @@
 
 from pathlib import Path
+from datetime import datetime, timezone
+
+from app.core.event_path_guard import (
+    EventPathError,
+    validate_event_paths,
+)
+from app.database.event_storage import persist_file_event
 from threading import Lock
 
 from contextlib import nullcontext
@@ -13,7 +20,10 @@ from app.detectors.event_analyzer import EventAnalyzer
 from app.detectors.entropy_detector import EntropyDetector
 from app.core.cpu_worker import CPUWorker
 from app.core.incident_manager import IncidentManager
-from app.database.connection import initialize_database
+from app.database.connection import (
+    initialize_database,
+    create_session_factory,
+)
 from app.detectors.alert_correlator import AlertCorrelator
 
 
@@ -26,6 +36,9 @@ class RDRSFileHandler(FileSystemEventHandler):
         correlator=None,
         incident_manager=None,
         dispatch_lock=None,
+        session_factory=None,
+        sandbox_root=None,
+        event_max_records=100000,
     ):
         super().__init__()
 
@@ -39,6 +52,48 @@ class RDRSFileHandler(FileSystemEventHandler):
         self.incident_manager = incident_manager
         self.dispatch_lock = dispatch_lock
 
+        if session_factory is not None and sandbox_root is None:
+            raise ValueError("Filesystem telemetry requires a sandbox")
+
+        if (
+            type(event_max_records) is not int
+            or not 1 <= event_max_records <= 1000000
+        ):
+            raise ValueError("Invalid filesystem retention limit")
+
+        self.session_factory = session_factory
+        self.sandbox_root = sandbox_root
+        self.event_max_records = event_max_records
+
+    def record_event(
+        self,
+        event_type,
+        file_path,
+        destination_path=None,
+        entropy=None,
+        timestamp=None,
+    ):
+        """Persist telemetry independently of incident authorization."""
+        if self.session_factory is None:
+            return None
+
+        try:
+            return persist_file_event(
+                self.session_factory,
+                event_type,
+                file_path,
+                destination_path=destination_path,
+                entropy=entropy,
+                timestamp=timestamp,
+                max_records=self.event_max_records,
+            )
+        except Exception as error:
+            log_event(
+                "errors",
+                f"Filesystem telemetry persistence failed: {error}",
+            )
+            return None
+
     def analyze_event(
         self,
         event_type,
@@ -47,10 +102,36 @@ class RDRSFileHandler(FileSystemEventHandler):
     ):
         """Analyze events and log simulated alerts."""
 
-        if self.analyzer is None:
-            return
+        telemetry_enabled = self.session_factory is not None
+        timestamp = datetime.now(timezone.utc)
+        measurements = []
 
-        if destination_path is None:
+        if telemetry_enabled:
+            try:
+                file_path, destination_path = validate_event_paths(
+                    event_type,
+                    file_path,
+                    self.sandbox_root,
+                    destination_path=destination_path,
+                )
+            except EventPathError as error:
+                log_event(
+                    "errors",
+                    f"Filesystem event rejected: {error}",
+                )
+                return
+
+        if self.analyzer is None:
+            alerts = []
+        elif telemetry_enabled:
+            alerts = self.analyzer.process_event(
+                event_type,
+                file_path,
+                timestamp=timestamp,
+                destination_path=destination_path,
+                entropy_callback=measurements.append,
+            )
+        elif destination_path is None:
             alerts = self.analyzer.process_event(
                 event_type,
                 file_path,
@@ -92,6 +173,15 @@ class RDRSFileHandler(FileSystemEventHandler):
 
                     if self.incident_manager is not None:
                         self.persist_incident(result)
+
+        if telemetry_enabled:
+            self.record_event(
+                event_type,
+                file_path,
+                destination_path=destination_path,
+                entropy=measurements[0] if measurements else None,
+                timestamp=timestamp,
+            )
 
     def persist_incident(self, result):
         """Persist correlated evidence in simulation mode."""
@@ -148,6 +238,11 @@ class RDRSFileHandler(FileSystemEventHandler):
                 "events",
                 f"FILE DELETED: {event.src_path}"
             )
+
+            if self.session_factory is not None:
+                self.analyze_event(
+                    "deleted", event.src_path
+                )
 
     def on_moved(self, event):
         if not event.is_directory:
@@ -224,6 +319,9 @@ def start_monitor():
             correlator=correlator,
             incident_manager=incident_manager,
             dispatch_lock=dispatch_lock,
+            session_factory=create_session_factory(engine),
+            sandbox_root=sandbox_root,
+            event_max_records=config.telemetry.file_event_max_records,
         )
 
         observer = Observer()
@@ -234,6 +332,20 @@ def start_monitor():
             correlator=correlator,
             incident_manager=incident_manager,
             dispatch_lock=dispatch_lock,
+            session_factory=create_session_factory(engine),
+            telemetry_interval=(
+                config.telemetry.process_interval_seconds
+            ),
+            telemetry_max_records=(
+                config.telemetry.process_max_records
+            ),
+        )
+
+        log_event(
+            "system",
+            "Process telemetry persistence enabled: "
+            f"interval={config.telemetry.process_interval_seconds}s, "
+            f"max_records={config.telemetry.process_max_records}",
         )
 
         log_event(

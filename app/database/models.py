@@ -42,6 +42,10 @@ class FileEvent(Base):
         Integer, nullable=True
     )
 
+    file_extension: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+
 
 class ProcessRecord(Base):
     __tablename__ = "process_records"
@@ -62,6 +66,16 @@ class ProcessRecord(Base):
     )
     memory_percent: Mapped[float] = mapped_column(
         Float, default=0.0
+    )
+
+    parent_pid: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    create_time: Mapped[float | None] = mapped_column(
+        Float, nullable=True
+    )
+    write_bytes: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
     )
 
 
@@ -209,3 +223,43 @@ class ResponseAuthorizationRecord(Base):
     status = Column(String(32), nullable=False)
 
     simulation_mode = Column(Boolean, nullable=False)
+
+
+class ThreatScore(Base):
+    """Historical threat score for simulation telemetry."""
+
+    __tablename__ = "threat_scores"
+
+    __table_args__ = (
+        CheckConstraint(
+            "score >= 0 AND score <= 100",
+            name="ck_threat_score_range",
+        ),
+        CheckConstraint(
+            "simulation_mode = 1",
+            name="ck_threat_score_simulation",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True
+    )
+    timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, index=True
+    )
+    fingerprint: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
+    )
+    score: Mapped[int] = mapped_column(Integer)
+    severity: Mapped[str] = mapped_column(String(30))
+    scope: Mapped[str] = mapped_column(String(30))
+    scope_key: Mapped[str] = mapped_column(Text)
+    incident_id: Mapped[int | None] = mapped_column(
+        ForeignKey("incidents.id"), nullable=True, index=True
+    )
+    indicators_json: Mapped[str] = mapped_column(
+        Text, default="[]", server_default="[]"
+    )
+    simulation_mode: Mapped[bool] = mapped_column(
+        Boolean, default=True
+    )

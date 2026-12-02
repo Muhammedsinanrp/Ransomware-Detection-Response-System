@@ -14,6 +14,37 @@ PROCESS_ERRORS = (
 )
 
 
+def _get_parent_pid(process):
+    """Return the parent PID when available."""
+    try:
+        value = process.ppid()
+
+        if type(value) is int and 0 <= value <= 2**63 - 1:
+            return value
+
+        return None
+    except PROCESS_ERRORS:
+        return None
+
+
+def _get_write_bytes(process):
+    """Return cumulative process disk-write bytes."""
+    try:
+        counters = process.io_counters()
+        value = counters.write_bytes
+
+        if type(value) is not int or value < 0:
+            return None
+
+        if value > 2**63 - 1:
+            return None
+
+        return value
+
+    except (*PROCESS_ERRORS, AttributeError, NotImplementedError, OSError):
+        return None
+
+
 def _collect_process_info(process, cpu_percent):
     """Collect metadata from an existing process."""
 
@@ -29,6 +60,8 @@ def _collect_process_info(process, cpu_percent):
                 "executable": process.exe(),
                 "cpu_percent": float(cpu_percent),
                 "memory_percent": process.memory_percent(),
+                "parent_pid": _get_parent_pid(process),
+                "write_bytes": _get_write_bytes(process),
             }
 
     except PROCESS_ERRORS:

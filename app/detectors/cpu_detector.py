@@ -47,12 +47,15 @@ class CPUDetector:
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
 
-    def scan(self):
+    def scan(self, processes=None):
         """Return alerts for all processes meeting the threshold."""
 
         alerts = []
 
-        for process in list_processes():
+        if processes is None:
+            processes = list_processes()
+
+        for process in processes:
             result = self.analyze(process)
 
             if result is not None and result["detected"]:
@@ -60,13 +63,19 @@ class CPUDetector:
 
         return alerts
 
-    def scan_new_alerts(self):
+    def scan_new_alerts(self, processes=None):
         """Return new CPU alerts and suppress repeated alerts."""
 
         alerts = []
         current_alerts = set()
 
-        for result in self.scan():
+        results = (
+            self.scan()
+            if processes is None
+            else self.scan(processes)
+        )
+
+        for result in results:
             pid = result["pid"]
             create_time = result["create_time"]
 

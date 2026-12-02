@@ -12,7 +12,7 @@ from app.core.config import load_config
 from app.core.file_monitor import RDRSFileHandler
 from app.core.incident_manager import IncidentManager
 from app.database.connection import initialize_database
-from app.database.models import Incident, Alert
+from app.database.models import Incident, Alert, ThreatScore
 from app.detectors.alert_correlator import AlertCorrelator
 
 
@@ -279,13 +279,13 @@ def test_filesystem_database_integrity(
         ).scalar_one() == 1
 
 
-def test_filesystem_alert_table_unchanged(
+def test_filesystem_alert_and_score_persistence(
     handler, analyzer, manager
 ):
     emit(handler, analyzer, filesystem_alert())
 
     assert len(read_incidents(manager)) == 1
-    assert read_alerts(manager) == []
+    assert_detection_telemetry(manager, [(40, "warning", read_incidents(manager)[0].id)])
 
 
 # Batch 2: CPU integration and process scope isolation.
@@ -508,7 +508,7 @@ def test_cpu_database_integrity(
         cpu_worker.persist_incident(result)
 
     assert read_incidents(manager) == []
-    assert read_alerts(manager) == []
+    assert_detection_telemetry(manager, [(15, "low", None)])
 
     with engine.connect() as connection:
         assert connection.execute(
@@ -961,7 +961,7 @@ def test_concurrent_database_integrity(
     )
 
     assert len(read_incidents(manager)) == 1
-    assert read_alerts(manager) == []
+    assert_detection_telemetry(manager, [(40, "warning", read_incidents(manager)[0].id), (15, "low", None)])
 
     with engine.connect() as connection:
         assert connection.execute(
@@ -1033,8 +1033,8 @@ def fail_database_statement(engine, prefix):
         )
 
 
-def assert_recovered_database(engine, manager):
-    assert read_alerts(manager) == []
+def assert_recovered_database(engine, manager, expected):
+    assert_detection_telemetry(manager, expected)
 
     with engine.connect() as connection:
         assert connection.execute(
@@ -1119,7 +1119,7 @@ def test_filesystem_insert_failure_rollback(
     assert read_incidents(manager) == []
     assert not dispatch_lock.locked()
 
-    assert_recovered_database(engine, manager)
+    assert_recovered_database(engine, manager, [])
 
 
 def test_filesystem_insert_failure_recovery(
@@ -1132,6 +1132,7 @@ def test_filesystem_insert_failure_recovery(
         emit(handler, analyzer, filesystem_alert())
 
     assert len(failures) == 1
+    assert_detection_telemetry(manager, [])
     assert read_incidents(manager) == []
 
     emit(handler, analyzer, filesystem_alert())
@@ -1144,7 +1145,7 @@ def test_filesystem_insert_failure_recovery(
     assert incidents[0].event_count == 1
     assert not dispatch_lock.locked()
 
-    assert_recovered_database(engine, manager)
+    assert_recovered_database(engine, manager, [(40, "warning", incidents[0].id)])
 
 
 def test_filesystem_update_failure_rollback(
@@ -1154,6 +1155,7 @@ def test_filesystem_update_failure_rollback(
     emit(handler, analyzer, filesystem_alert())
 
     before = integration_snapshot(manager)
+    telemetry_before = telemetry_snapshot(manager)
 
     with fail_database_statement(
         engine, "UPDATE INCIDENTS"
@@ -1166,9 +1168,10 @@ def test_filesystem_update_failure_rollback(
 
     assert len(failures) == 1
     assert integration_snapshot(manager) == before
+    assert telemetry_snapshot(manager) == telemetry_before
     assert not dispatch_lock.locked()
 
-    assert_recovered_database(engine, manager)
+    assert_recovered_database(engine, manager, [(40, "warning", read_incidents(manager)[0].id)])
 
 
 def test_filesystem_update_failure_recovery(
@@ -1178,6 +1181,7 @@ def test_filesystem_update_failure_recovery(
     emit(handler, analyzer, filesystem_alert())
 
     before = integration_snapshot(manager)
+    telemetry_before = telemetry_snapshot(manager)
     original_id = before[0]["id"]
 
     with fail_database_statement(
@@ -1191,6 +1195,7 @@ def test_filesystem_update_failure_recovery(
 
     assert len(failures) == 1
     assert integration_snapshot(manager) == before
+    assert telemetry_snapshot(manager) == telemetry_before
 
     emit(
         handler,
@@ -1207,7 +1212,7 @@ def test_filesystem_update_failure_recovery(
     assert incidents[0].event_count == 2
     assert not dispatch_lock.locked()
 
-    assert_recovered_database(engine, manager)
+    assert_recovered_database(engine, manager, [(40, "warning", original_id), (70, "critical", original_id)])
 
 
 def test_cpu_transaction_begin_failure(
@@ -1225,7 +1230,7 @@ def test_cpu_transaction_begin_failure(
     assert not dispatch_lock.locked()
     assert read_incidents(manager) == []
 
-    assert_recovered_database(engine, manager)
+    assert_recovered_database(engine, manager, [])
 
 
 def test_cpu_transaction_failure_recovery(
@@ -1240,6 +1245,7 @@ def test_cpu_transaction_failure_recovery(
         scan_cpu(cpu_worker, alert)
 
     assert len(failures) == 1
+    assert_detection_telemetry(manager, [])
 
     with patch.object(
         manager,
@@ -1253,7 +1259,7 @@ def test_cpu_transaction_failure_recovery(
     assert not dispatch_lock.locked()
     assert read_incidents(manager) == []
 
-    assert_recovered_database(engine, manager)
+    assert_recovered_database(engine, manager, [(15, "low", None)])
 
 
 def test_filesystem_recovers_after_cpu_failure(
@@ -1270,6 +1276,7 @@ def test_filesystem_recovers_after_cpu_failure(
         )
 
     assert len(failures) == 1
+    assert_detection_telemetry(manager, [])
     assert not dispatch_lock.locked()
 
     emit(handler, analyzer, filesystem_alert())
@@ -1280,7 +1287,7 @@ def test_filesystem_recovers_after_cpu_failure(
     assert incidents[0].scope == "filesystem"
     assert incidents[0].threat_score == 40
 
-    assert_recovered_database(engine, manager)
+    assert_recovered_database(engine, manager, [(40, "warning", incidents[0].id)])
 
 
 def test_cpu_recovers_after_filesystem_failure(
@@ -1294,6 +1301,7 @@ def test_cpu_recovers_after_filesystem_failure(
         emit(handler, analyzer, filesystem_alert())
 
     assert len(failures) == 1
+    assert_detection_telemetry(manager, [])
     assert not dispatch_lock.locked()
 
     with patch.object(
@@ -1312,7 +1320,7 @@ def test_cpu_recovers_after_filesystem_failure(
     assert read_incidents(manager) == []
     assert not dispatch_lock.locked()
 
-    assert_recovered_database(engine, manager)
+    assert_recovered_database(engine, manager, [(15, "low", None)])
 
 
 def test_database_initialization_failure_disposes_engine(
@@ -1329,8 +1337,8 @@ def test_database_initialization_failure_disposes_engine(
         "create_database_engine",
         return_value=fake_engine,
     ) as factory, patch.object(
-        connection.Base.metadata,
-        "create_all",
+        connection,
+        "migrate_database",
         side_effect=injected_database_error(),
     ):
         with pytest.raises(OperationalError):
@@ -1350,8 +1358,8 @@ def test_database_initialization_recovers(
     database = tmp_path / "recovered_initialization.db"
 
     with patch.object(
-        connection.Base.metadata,
-        "create_all",
+        connection,
+        "migrate_database",
         side_effect=injected_database_error(),
     ):
         with pytest.raises(OperationalError):
@@ -1379,6 +1387,8 @@ def test_database_initialization_recovers(
                 "alerts",
                 "file_events",
                 "process_records",
+                "response_authorizations",
+                "threat_scores",
             }.issubset(tables)
 
             assert conn.execute(
@@ -1713,3 +1723,57 @@ def test_monitor_database_initialization_failure(
         observer.start.assert_not_called()
         worker.start.assert_not_called()
         engine.dispose.assert_not_called()
+
+
+def telemetry_snapshot(manager):
+    with manager.session_factory() as session:
+        return tuple(
+            [
+                tuple(
+                    getattr(row, column.name)
+                    for column in model.__table__.columns
+                )
+                for row in session.scalars(
+                    select(model).order_by(model.id)
+                )
+            ]
+            for model in (Alert, ThreatScore)
+        )
+
+
+def assert_detection_telemetry(manager, expected):
+    with manager.session_factory() as session:
+        alerts = session.scalars(
+            select(Alert).order_by(Alert.id)
+        ).all()
+
+        scores = session.scalars(
+            select(ThreatScore).order_by(ThreatScore.id)
+        ).all()
+
+        assert len(alerts) == len(scores) == len(expected)
+
+        assert sorted(
+            (s.score, s.severity, s.incident_id or 0)
+            for s in scores
+        ) == sorted(
+            (score, severity, incident_id or 0)
+            for score, severity, incident_id in expected
+        )
+
+        fingerprints = set()
+
+        for alert, score in zip(alerts, scores):
+            assert alert.timestamp == score.timestamp
+            assert alert.severity == score.severity
+            assert alert.incident_id == score.incident_id
+            assert alert.acknowledged is False
+            assert score.simulation_mode is True
+            assert isinstance(score.fingerprint, str)
+            assert len(score.fingerprint) == 64
+            assert all(
+                c in "0123456789abcdef"
+                for c in score.fingerprint
+            )
+            assert score.fingerprint not in fingerprints
+            fingerprints.add(score.fingerprint)

@@ -101,6 +101,9 @@ def test_monitor_starts_and_stops(tmp_path, monkeypatch):
     config.app.simulation_mode = True
     config.storage.logs = "logs"
     config.storage.database = "data/test.db"
+    config.telemetry.process_interval_seconds = 60
+    config.telemetry.process_max_records = 50000
+    config.telemetry.file_event_max_records = 25000
     config.monitoring.directories = ["data/sandbox"]
     config.monitoring.recursive = True
 
@@ -166,12 +169,21 @@ def test_monitor_starts_and_stops(tmp_path, monkeypatch):
 
     assert shared_lock is not None
 
+    session_factory = (
+        mock_cpu_worker.call_args.kwargs["session_factory"]
+    )
+
+    assert session_factory.kw["bind"] is engine
+
     mock_cpu_worker.assert_called_once_with(
         threshold=85.0,
         interval=5.0,
         correlator=correlator,
         incident_manager=incident_manager,
         dispatch_lock=shared_lock,
+        session_factory=session_factory,
+        telemetry_interval=60,
+        telemetry_max_records=50000,
     )
 
     handler = observer.schedule.call_args.args[0]

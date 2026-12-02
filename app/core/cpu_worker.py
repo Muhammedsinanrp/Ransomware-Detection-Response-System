@@ -5,6 +5,11 @@ from contextlib import nullcontext
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.logging_config import log_event
+from time import monotonic
+from math import isfinite
+
+from app.core.process_monitor import list_processes
+from app.database.process_storage import persist_process_snapshot
 from app.detectors.cpu_detector import CPUDetector
 
 
@@ -18,6 +23,9 @@ class CPUWorker:
         correlator=None,
         incident_manager=None,
         dispatch_lock=None,
+        session_factory=None,
+        telemetry_interval=0.0,
+        telemetry_max_records=None,
     ):
         interval = float(interval)
 
@@ -33,15 +41,50 @@ class CPUWorker:
         self.correlator = correlator
         self.incident_manager = incident_manager
         self.dispatch_lock = dispatch_lock
+        self.session_factory = session_factory
+
+        if (
+            type(telemetry_interval) not in (int, float)
+            or not isfinite(telemetry_interval)
+            or telemetry_interval < 0
+        ):
+            raise ValueError("Invalid telemetry interval")
+
+        self.telemetry_interval = float(telemetry_interval)
+        self._last_telemetry_attempt = None
+
+        if telemetry_max_records is not None and (
+            type(telemetry_max_records) is not int
+            or not 1 <= telemetry_max_records <= 2**63 - 1
+        ):
+            raise ValueError("Invalid telemetry retention limit")
+
+        self.telemetry_max_records = telemetry_max_records
         self.detector = CPUDetector(threshold=threshold)
 
         self.stop_event = Event()
         self.thread = None
 
+    def _telemetry_due(self):
+        """Check whether the next snapshot write is due."""
+        if self._last_telemetry_attempt is None:
+            return True
+
+        return (
+            monotonic() - self._last_telemetry_attempt
+            >= self.telemetry_interval
+        )
+
     def scan_once(self):
         """Perform one CPU scan and log new alerts."""
 
-        alerts = self.detector.scan_new_alerts()
+        processes = None
+
+        if self.session_factory is None:
+            alerts = self.detector.scan_new_alerts()
+        else:
+            processes = list_processes()
+            alerts = self.detector.scan_new_alerts(processes)
 
         for alert in alerts:
             log_event(
@@ -73,6 +116,23 @@ class CPUWorker:
 
                     if self.incident_manager is not None:
                         self.persist_incident(result)
+
+        if (
+            processes is not None
+            and self._telemetry_due()
+        ):
+            self._last_telemetry_attempt = monotonic()
+            try:
+                persist_process_snapshot(
+                    self.session_factory,
+                    processes,
+                    max_records=self.telemetry_max_records,
+                )
+            except Exception as error:
+                log_event(
+                    "errors",
+                    f"Process telemetry persistence failed: {error}",
+                )
 
         return alerts
 

@@ -5,7 +5,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import load_config
-from app.database.models import Base
+from app.database.migrations import migrate_database
 
 
 def create_database_engine(database_path=None):
@@ -51,12 +51,12 @@ def create_database_engine(database_path=None):
 
 
 def initialize_database(database_path=None):
-    """Create database tables if they do not exist."""
+    """Initialize and migrate the SQLite database."""
 
     engine = create_database_engine(database_path)
 
     try:
-        Base.metadata.create_all(engine)
+        migrate_database(engine)
     except BaseException:
         engine.dispose()
         raise

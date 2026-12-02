@@ -32,6 +32,8 @@ class EventAnalyzer:
         file_path,
         timestamp=None,
         destination_path=None,
+        *,
+        entropy_callback=None,
     ):
         """Analyze one filesystem event and return new alerts."""
 
@@ -108,6 +110,8 @@ class EventAnalyzer:
         }
 
         # Perform read-only entropy analysis.
+        entropy_result = None
+
         if (
             self.entropy_detector is not None
             and event_type in ("created", "modified")
@@ -125,5 +129,12 @@ class EventAnalyzer:
                         self.entropy_alerts[path] = timestamp
                 else:
                     self.entropy_alerts.pop(path, None)
+
+        if entropy_callback is not None:
+            entropy_callback(
+                entropy_result["entropy"]
+                if entropy_result is not None
+                else None
+            )
 
         return alerts

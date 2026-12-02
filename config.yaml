@@ -33,3 +33,10 @@ storage:
   database: "data/rdrs.db"
   quarantine: "data/quarantine"
   logs: "logs"
+
+telemetry:
+  alert_max_records: 100000
+  threat_score_max_records: 100000
+  file_event_max_records: 100000
+  process_interval_seconds: 30
+  process_max_records: 100000

@@ -53,6 +53,10 @@ def cli_environment(tmp_path, monkeypatch):
             extension_changes=10,
             cpu_spike_percent=85.0,
         ),
+        telemetry=config.TelemetrySettings(
+            process_interval_seconds=30,
+            process_max_records=100000,
+        ),
         storage=SimpleNamespace(
             logs=str(tmp_path / "logs"),
             database=str(database),
@@ -225,6 +229,10 @@ def test_monitor_cli_entrypoint(
     worker_options = (
         env.worker_factory.call_args.kwargs
     )
+
+    assert worker_options["telemetry_interval"] == 30
+    assert worker_options["telemetry_max_records"] == 100000
+    assert worker_options["session_factory"].kw["bind"] is env.engine
 
     assert handler.correlator is (
         worker_options["correlator"]

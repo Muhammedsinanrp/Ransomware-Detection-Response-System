@@ -76,6 +76,7 @@ def test_initialize_default_database_path(
             "incidents",
             "alerts",
             "response_authorizations",
+            "threat_scores",
         }
 
     finally:
@@ -366,8 +367,8 @@ def test_database_initialization_failure_cleanup(
     )
 
     monkeypatch.setattr(
-        connection.Base.metadata,
-        "create_all",
+        connection,
+        "migrate_database",
         MagicMock(
             side_effect=RuntimeError(
                 "Injected schema creation failure"
