@@ -1,0 +1,41 @@
+name: RDRS CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Validate dependencies
+        run: python -m pip check
+      - name: Prepare sandbox
+        run: mkdir -p data/sandbox data/quarantine logs && chmod 700 data/quarantine
+      - name: Run regression tests
+        run: python -m pytest -q --tb=short
+      - name: API coverage
+        run: python -m pytest tests/test_api_integration.py --cov=app.api.main --cov=app.api.storage --cov=app.reports.incident_pdf --cov-report=term-missing
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose
+        run: docker compose config --quiet
+      - name: Build Docker image
+        run: docker build -t rdrs:ci .
+      - name: Run isolated tests
+        run: docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges rdrs:ci python -m pytest -q --tb=short -p no:cacheprovider

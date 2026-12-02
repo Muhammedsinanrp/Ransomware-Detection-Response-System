@@ -1,0 +1,58 @@
+name: rdrs
+
+x-common: &common
+  image: rdrs:1.0
+  build:
+    context: .
+  user: "1000:1000"
+  init: true
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m
+  restart: unless-stopped
+
+services:
+  monitor:
+    <<: *common
+    command: ["python", "-m", "app.core.file_monitor"]
+    network_mode: none
+    volumes:
+      - rdrs_data:/opt/rdrs/data
+      - rdrs_logs:/opt/rdrs/logs
+
+  api:
+    <<: *common
+    command:
+      - python
+      - -m
+      - uvicorn
+      - app.api.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --no-proxy-headers
+    depends_on:
+      - monitor
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - rdrs_data:/opt/rdrs/data:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5).close()"
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  rdrs_data:
+  rdrs_logs:

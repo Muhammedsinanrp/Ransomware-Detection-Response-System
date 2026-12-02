@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+      content="width=device-width, initial-scale=1">
+<title>RDRS | Security Operations Center</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080f1c;color:#e2e8f0;
+font-family:system-ui,sans-serif}
+header{padding:24px 5%;border-bottom:1px solid #263449;
+display:flex;align-items:center;justify-content:space-between;
+gap:15px;flex-wrap:wrap}
+h1{margin:0;color:#38bdf8;letter-spacing:3px}
+small{color:#94a3b8}
+main{max-width:1400px;margin:auto;padding:30px 5%}
+.badge{color:#4ade80;background:#123126;
+padding:8px 14px;border-radius:20px;font-size:12px}
+.cards{display:grid;
+grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+gap:16px;margin:25px 0}
+.card,.panel{background:#111d2e;border:1px solid #263449;
+border-radius:12px;padding:22px}
+.card strong{font-size:36px;display:block;margin-top:12px}
+.red{color:#f87171}.yellow{color:#fbbf24}
+.blue{color:#38bdf8}.green{color:#4ade80}
+.panel{margin:20px 0;overflow:auto}
+.bar{height:18px;background:#263449;border-radius:5px;
+overflow:hidden;display:flex;margin:15px 0}
+.bar div{height:100%;transition:width .4s}
+table{width:100%;border-collapse:collapse;min-width:700px}
+td,th{text-align:left;padding:15px 10px;
+border-bottom:1px solid #263449;font-size:13px}
+th{color:#94a3b8}
+td.description{max-width:400px;overflow-wrap:anywhere}
+a{color:#38bdf8;text-decoration:none}
+button,input{background:#18283d;color:#e2e8f0;
+border:1px solid #334155;padding:10px;border-radius:6px}
+button{cursor:pointer}
+.toolbar{display:flex;gap:12px;flex-wrap:wrap;
+align-items:center;justify-content:space-between}
+#message{color:#fbbf24;margin-top:12px}
+footer{padding:24px;text-align:center;color:#64748b}
+</style>
+</head>
+<body>
+<header>
+<div>
+<h1>RDRS</h1>
+<small>RANSOMWARE DETECTION &amp; RESPONSE SYSTEM</small>
+</div>
+<span class="badge">SIMULATION MODE</span>
+</header>
+<main>
+<div class="toolbar">
+<div>
+<h2>Security Operations Overview</h2>
+<small id="updated">Connecting to database...</small>
+</div>
+<button id="refresh">Refresh dashboard</button>
+</div>
+
+<div class="cards">
+<div class="card"><small>Total incidents</small>
+<strong id="total">—</strong></div>
+<div class="card"><small>Critical threats</small>
+<strong id="critical" class="red">—</strong></div>
+<div class="card"><small>Warnings</small>
+<strong id="warning" class="yellow">—</strong></div>
+<div class="card"><small>Open incidents</small>
+<strong id="open" class="blue">—</strong></div>
+</div>
+
+<div class="panel">
+<h3>Incident severity distribution</h3>
+<div class="bar">
+<div id="critical-bar" style="background:#f87171"></div>
+<div id="warning-bar" style="background:#fbbf24"></div>
+<div id="other-bar" style="background:#38bdf8"></div>
+</div>
+<small>Critical · Warning · Other</small>
+</div>
+
+<div class="panel">
+<div class="toolbar">
+<h3>Recent incidents</h3>
+<input id="search" placeholder="Filter recent incidents">
+</div>
+<table>
+<thead>
+<tr><th>ID</th><th>Timestamp</th><th>Severity</th>
+<th>Score</th><th>Description</th><th>Status</th>
+<th>Report</th></tr>
+</thead>
+<tbody id="incidents"></tbody>
+</table>
+<p id="message"></p>
+</div>
+<div class="panel">
+<h3>Response safety</h3>
+<p class="green">Simulation-only monitoring</p>
+<p>Automatic containment: disabled</p>
+<p>Dashboard database access: read-only</p>
+<a href="/docs">API documentation</a>
+</div>
+</main>
+<footer>RDRS v1.0 | Defensive Cybersecurity Research Lab</footer>
+
+<script>
+let incidents = [];
+let busy = false;
+const el = id => document.getElementById(id);
+
+function render(){
+  const query = el("search").value.toLowerCase();
+  const body = el("incidents");
+  body.replaceChildren();
+
+  const filtered = incidents.filter(i =>
+    JSON.stringify(i).toLowerCase().includes(query)
+  );
+
+  for(const incident of filtered){
+    const row = document.createElement("tr");
+    const values = [
+      incident.id, incident.timestamp, incident.severity,
+      incident.threat_score, incident.description,
+      incident.status
+    ];
+
+    values.forEach((value,index)=>{
+      const td = document.createElement("td");
+      td.textContent = String(value ?? "");
+      if(index === 2){
+        td.className = value === "critical" ? "red" :
+          value === "warning" ? "yellow" : "blue";
+      }
+      if(index === 4) td.className = "description";
+      row.append(td);
+    });
+
+    const cell = document.createElement("td");
+    const link = document.createElement("a");
+    link.textContent = "PDF";
+    link.href = "/api/incidents/" +
+      encodeURIComponent(incident.id) + "/report";
+    cell.append(link);
+    row.append(cell);
+    body.append(row);
+  }
+
+  el("message").textContent = filtered.length ?
+    "" : "No matching incidents.";
+}
+
+async function refresh(){
+  if(busy) return;
+  busy = true;
+
+  try{
+    const responses = await Promise.all([
+      fetch("/api/summary"),
+      fetch("/api/incidents?limit=100")
+    ]);
+
+    if(responses.some(r=>!r.ok)){
+      throw new Error("Database unavailable");
+    }
+
+    const [summary,rows] = await Promise.all(
+      responses.map(r=>r.json())
+    );
+
+    for(const key of ["total","critical","warning","open"]){
+      el(key).textContent = summary[key];
+    }
+
+    const total = summary.total || 1;
+
+    el("critical-bar").style.width =
+      100*summary.critical/total+"%";
+
+    el("warning-bar").style.width =
+      100*summary.warning/total+"%";
+
+    el("other-bar").style.width =
+      100*(summary.total-summary.critical-summary.warning)
+      /total+"%";
+
+    incidents = rows;
+    render();
+
+    el("updated").textContent =
+      "Last refreshed: "+new Date().toLocaleTimeString();
+
+  }catch(error){
+    el("updated").textContent = "Database connection failed";
+    el("message").textContent =
+      "Unable to refresh. Displayed data may be stale.";
+  }finally{
+    busy = false;
+  }
+}
+
+el("refresh").addEventListener("click",refresh);
+el("search").addEventListener("input",render);
+refresh();
+setInterval(refresh,5000);
+</script>
+</body>
+</html>

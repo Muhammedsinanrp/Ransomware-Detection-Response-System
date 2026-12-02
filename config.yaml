@@ -1,0 +1,35 @@
+
+app:
+  name: "RDRS"
+  version: "1.0"
+  simulation_mode: true
+
+monitoring:
+  directories:
+    - "data/sandbox"
+  recursive: true
+  entropy_sample_bytes: 65536
+  window_seconds: 60
+
+thresholds:
+  rapid_modifications: 20
+  mass_renames: 10
+  extension_changes: 10
+  high_entropy: 7.5
+  cpu_spike_percent: 85.0
+
+weights:
+  rapid_encryption: 40
+  mass_rename: 30
+  high_entropy: 25
+  cpu_spike: 15
+  unknown_process: 10
+
+severity:
+  warning_min: 40
+  critical_min: 70
+
+storage:
+  database: "data/rdrs.db"
+  quarantine: "data/quarantine"
+  logs: "logs"
