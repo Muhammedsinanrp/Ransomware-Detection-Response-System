@@ -29,6 +29,12 @@ The project demonstrates SOC monitoring, detection engineering, incident investi
 - Hardened Docker deployment
 - Automated regression testing
 
+## SOC Dashboard
+
+![RDRS SOC Dashboard](docs/screenshots/dashboard.png)
+
+Live dashboard showing two simulated critical incidents with threat scores of 95/100.
+
 ## System Architecture
 
     Sandbox Filesystem
