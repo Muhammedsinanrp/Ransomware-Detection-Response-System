@@ -8,6 +8,9 @@
 ![Version](https://img.shields.io/badge/Version-1.0.0-blue)
 ![Safety](https://img.shields.io/badge/Mode-Simulation_Only-orange)
 
+[![CI](https://github.com/Muhammedsinanrp/Ransomware-Detection-Response-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Muhammedsinanrp/Ransomware-Detection-Response-System/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 ## Overview
 
 RDRS is a Python-based defensive cybersecurity platform designed to detect simulated ransomware behavior through real-time filesystem monitoring, behavioral analysis, Shannon entropy analysis and threat correlation.
@@ -184,3 +187,7 @@ GitHub: https://github.com/Muhammedsinanrp
 ## Version
 
 1.0.0 — Simulation-only defensive prototype.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
