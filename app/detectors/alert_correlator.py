@@ -5,6 +5,9 @@ from pathlib import Path
 from threading import RLock
 
 from app.detectors.threat_scorer import ThreatScorer
+from app.detectors.aggregate_entropy_validation import (
+    validate_aggregate_entropy,
+)
 
 
 class AlertCorrelator:
@@ -17,7 +20,17 @@ class AlertCorrelator:
         "high_entropy",
     }
 
-    def __init__(self, config):
+    def __init__(
+        self, config, *, max_process_scopes=10000
+    ):
+        if (
+            type(max_process_scopes) is not int
+            or not 1 <= max_process_scopes <= 1000000
+        ):
+            raise ValueError("Invalid process scope capacity")
+
+        self.max_process_scopes = max_process_scopes
+        self.config = config
         self.scorer = ThreatScorer(config)
         self.window_seconds = config.monitoring.window_seconds
         self.sandbox = Path("data/sandbox").resolve()
@@ -66,6 +79,10 @@ class AlertCorrelator:
 
         if not isinstance(alert_type, str):
             raise ValueError("Invalid alert type")
+
+        if alert_type == "average_high_entropy":
+            validate_aggregate_entropy(alert, self.config)
+            return ("filesystem", str(self.sandbox))
 
         if alert_type in self.FILESYSTEM_TYPES:
             self._validate_path(alert.get("file_path"))
@@ -127,6 +144,20 @@ class AlertCorrelator:
             if not self.evidence[scope]:
                 del self.evidence[scope]
 
+    def _ensure_scope_capacity(self, scope):
+        """Bound process scopes without evicting filesystem evidence."""
+
+        if scope[0] != "process" or scope in self.evidence:
+            return
+
+        process_scopes = [
+            key for key in self.evidence
+            if key[0] == "process"
+        ]
+
+        if len(process_scopes) >= self.max_process_scopes:
+            del self.evidence[process_scopes[0]]
+
     def _result(self, scope):
         """Calculate the current score for one scope."""
 
@@ -159,6 +190,7 @@ class AlertCorrelator:
             snapshot = deepcopy(alert)
 
             self._advance(now)
+            self._ensure_scope_capacity(scope)
 
             records = self.evidence.setdefault(scope, {})
 
@@ -168,6 +200,99 @@ class AlertCorrelator:
             }
 
             return self._result(scope)
+
+    def ingest_transactionally(
+        self, alert, persist, timestamp=None
+    ):
+        """Restore correlation state if persistence is unconfirmed.
+
+        The callback must explicitly return True after confirmed
+        persistence. It must not re-enter or mutate this correlator.
+        Database commit uncertainty must be reconciled by the caller.
+        """
+        if not callable(persist):
+            raise ValueError("Invalid persistence callback")
+
+        with self.lock:
+            previous_evidence = deepcopy(self.evidence)
+            previous_timestamp = self.last_timestamp
+
+            try:
+                result = self.ingest(alert, timestamp)
+
+                if persist(deepcopy(result)) is not True:
+                    raise RuntimeError(
+                        "Correlation persistence not confirmed"
+                    )
+
+                return result
+
+            except BaseException:
+                self.evidence = previous_evidence
+                self.last_timestamp = previous_timestamp
+                raise
+
+    def ingest_observation_transactionally(
+        self, alert, persist, observed_at, processed_at
+    ):
+        """Correlate fresh aggregate evidence without refreshing its age."""
+
+        if not callable(persist):
+            raise ValueError("Invalid persistence callback")
+
+        with self.lock:
+            scope = self._scope(alert)
+
+            if alert["type"] != "average_high_entropy":
+                raise ValueError("Aggregate entropy evidence required")
+
+            if observed_at is None or processed_at is None:
+                raise ValueError("Explicit timestamps required")
+
+            observed = self._timestamp(observed_at)
+            processed = self._timestamp(processed_at)
+
+            age = (processed - observed).total_seconds()
+
+            if age < 0:
+                raise ValueError("Observation timestamp is in the future")
+
+            if age >= self.window_seconds:
+                raise ValueError("Observation has expired")
+
+            previous_evidence = deepcopy(self.evidence)
+            previous_timestamp = self.last_timestamp
+
+            try:
+                self._advance(processed)
+
+                records = self.evidence.setdefault(scope, {})
+                existing = records.get(alert["type"])
+
+                if (
+                    existing is not None
+                    and observed < existing["timestamp"]
+                ):
+                    raise ValueError("Older aggregate observation")
+
+                records[alert["type"]] = {
+                    "timestamp": observed,
+                    "alert": deepcopy(alert),
+                }
+
+                result = self._result(scope)
+
+                if persist(deepcopy(result)) is not True:
+                    raise RuntimeError(
+                        "Correlation persistence not confirmed"
+                    )
+
+                return result
+
+            except BaseException:
+                self.evidence = previous_evidence
+                self.last_timestamp = previous_timestamp
+                raise
 
     def snapshot(self, timestamp=None):
         """Return current scores after expiring stale evidence."""

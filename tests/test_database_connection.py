@@ -77,6 +77,8 @@ def test_initialize_default_database_path(
             "alerts",
             "response_authorizations",
             "threat_scores",
+            "detection_receipts",
+            "detection_pending",
         }
 
     finally:

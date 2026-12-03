@@ -101,13 +101,23 @@ def test_monitor_starts_and_stops(tmp_path, monkeypatch):
     config.app.simulation_mode = True
     config.storage.logs = "logs"
     config.storage.database = "data/test.db"
+    config.telemetry.entropy_assessment_interval_seconds = 15
     config.telemetry.process_interval_seconds = 60
+    config.thresholds.disk_write_bytes_per_second = 2097152
+    config.thresholds.disk_write_consecutive_samples = 3
+    config.monitoring.process_tracking_max_processes = 500
+    config.monitoring.process_tracking_max_sample_gap_seconds = 30
     config.telemetry.process_max_records = 50000
     config.telemetry.file_event_max_records = 25000
     config.monitoring.directories = ["data/sandbox"]
     config.monitoring.recursive = True
 
     config.monitoring.window_seconds = 60
+    config.monitoring.behavior_max_records = 7500
+    config.monitoring.behavior_notification_seconds = 45
+    config.monitoring.entropy_max_files = 10000
+    config.monitoring.entropy_min_files = 5
+    config.thresholds.average_entropy = 7.5
     config.thresholds.rapid_modifications = 20
     config.thresholds.mass_renames = 10
     config.thresholds.extension_changes = 10
@@ -144,6 +154,7 @@ def test_monitor_starts_and_stops(tmp_path, monkeypatch):
             return_value=incident_manager,
         ) as mock_manager,
         patch("app.core.file_monitor.CPUWorker") as mock_cpu_worker,
+        patch("app.core.file_monitor.EntropyAssessor") as mock_assessor,
     ):
         mock_cpu_worker.return_value.thread = None
 
@@ -152,7 +163,10 @@ def test_monitor_starts_and_stops(tmp_path, monkeypatch):
 
     observer.schedule.assert_called_once()
     observer.start.assert_called_once()
-    mock_correlator.assert_called_once_with(config)
+    mock_correlator.assert_called_once_with(
+        config,
+        max_process_scopes=500,
+    )
 
     mock_database.assert_called_once_with(
         "data/test.db"
@@ -175,7 +189,18 @@ def test_monitor_starts_and_stops(tmp_path, monkeypatch):
 
     assert session_factory.kw["bind"] is engine
 
+    write_detector = mock_cpu_worker.call_args.kwargs[
+        "write_detector"
+    ]
+
+    assert write_detector.threshold == 2097152
+    assert write_detector.consecutive_samples == 3
+    assert write_detector.tracker.max_processes == 500
+    assert write_detector.tracker.max_sample_gap == 30
+
     mock_cpu_worker.assert_called_once_with(
+        write_detector=write_detector,
+        max_cpu_identities=500,
         threshold=85.0,
         interval=5.0,
         correlator=correlator,
@@ -188,6 +213,42 @@ def test_monitor_starts_and_stops(tmp_path, monkeypatch):
 
     handler = observer.schedule.call_args.args[0]
     assert isinstance(handler, RDRSFileHandler)
+
+    from app.detectors.bounded_behavior import (
+        BoundedBehaviorDetector,
+    )
+
+    behavior = handler.analyzer.detector
+
+    assert isinstance(behavior, BoundedBehaviorDetector)
+    assert behavior.counter.max_records == 7500
+    assert behavior.health.notification_seconds == 45
+    assert behavior.window_seconds == 60
+    assert behavior.rapid_modifications_threshold == 20
+    assert behavior.mass_renames_threshold == 10
+    assert behavior.extension_changes_threshold == 10
+    assert callable(behavior.overload_callback)
+    dispatcher = mock_assessor.call_args.kwargs["dispatcher"]
+
+    from app.core.aggregate_entropy_dispatcher import (
+        AggregateEntropyDispatcher,
+    )
+
+    assert isinstance(dispatcher, AggregateEntropyDispatcher)
+    assert dispatcher.atomic_persistence is True
+    assert dispatcher.correlator is correlator
+    assert dispatcher.incident_manager is incident_manager
+    assert dispatcher.dispatch_lock is shared_lock
+    assert dispatcher.session_factory.kw["bind"] is engine
+    assert dispatcher.pending_repository is not None
+    assert dispatcher.window_seconds == 60
+
+    mock_assessor.assert_called_once_with(
+        handler.analyzer,
+        interval=15,
+        dispatcher=dispatcher,
+    )
+    mock_assessor.return_value.assess_if_due.assert_called_once_with()
     assert handler.correlator is correlator
     assert handler.incident_manager is incident_manager
     assert handler.dispatch_lock is shared_lock
@@ -222,6 +283,11 @@ def test_monitor_rejects_outside_sandbox(tmp_path, monkeypatch):
     config.monitoring.recursive = True
 
     config.monitoring.window_seconds = 60
+    config.monitoring.behavior_max_records = 7500
+    config.monitoring.behavior_notification_seconds = 45
+    config.monitoring.entropy_max_files = 10000
+    config.monitoring.entropy_min_files = 5
+    config.thresholds.average_entropy = 7.5
     config.thresholds.rapid_modifications = 20
     config.thresholds.mass_renames = 10
     config.thresholds.extension_changes = 10

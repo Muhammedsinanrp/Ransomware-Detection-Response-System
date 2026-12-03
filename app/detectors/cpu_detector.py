@@ -6,7 +6,16 @@ from app.core.process_monitor import list_processes
 class CPUDetector:
     """Detect high CPU usage as a supporting threat indicator."""
 
-    def __init__(self, threshold=85.0):
+    def __init__(
+        self, threshold=85.0, *, max_identities=10000
+    ):
+        if (
+            type(max_identities) is not int
+            or not 1 <= max_identities <= 1000000
+        ):
+            raise ValueError("Invalid CPU identity capacity")
+
+        self.max_identities = max_identities
         threshold = float(threshold)
 
         if not math.isfinite(threshold) or threshold <= 0:
@@ -100,7 +109,8 @@ class CPUDetector:
             ):
                 alerts.append(result)
 
-            current_alerts.add(identity)
+            if len(current_alerts) < self.max_identities:
+                current_alerts.add(identity)
 
         self.active_alerts = current_alerts
 

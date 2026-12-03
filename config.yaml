@@ -10,13 +10,22 @@ monitoring:
   recursive: true
   entropy_sample_bytes: 65536
   window_seconds: 60
+  behavior_max_records: 10000
+  behavior_notification_seconds: 30
+  entropy_max_files: 10000
+  entropy_min_files: 5
+  process_tracking_max_processes: 10000
+  process_tracking_max_sample_gap_seconds: 60
 
 thresholds:
   rapid_modifications: 20
   mass_renames: 10
   extension_changes: 10
   high_entropy: 7.5
+  average_entropy: 7.5
   cpu_spike_percent: 85.0
+  disk_write_bytes_per_second: 10485760
+  disk_write_consecutive_samples: 2
 
 weights:
   rapid_encryption: 40
@@ -35,8 +44,10 @@ storage:
   logs: "logs"
 
 telemetry:
+  entropy_assessment_interval_seconds: 5
   alert_max_records: 100000
   threat_score_max_records: 100000
+  receipt_max_records: 100000
   file_event_max_records: 100000
   process_interval_seconds: 30
   process_max_records: 100000

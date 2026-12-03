@@ -9,6 +9,7 @@ class ThreatScorer:
         "mass_renames": "mass_rename",
         "mass_extension_changes": "mass_rename",
         "high_entropy": "high_entropy",
+        "average_high_entropy": "high_entropy",
         "cpu_spike": "cpu_spike",
         "unknown_process": "unknown_process",
     }

@@ -37,6 +37,30 @@ class BehaviorDetector:
         )
 
         self.events = deque()
+        self.last_timestamp = None
+
+    def _normalize_timestamp(self, timestamp):
+        """Normalize and validate observation time."""
+        if timestamp is None:
+            timestamp = datetime.now(timezone.utc)
+
+        if (
+            not isinstance(timestamp, datetime)
+            or timestamp.utcoffset() is None
+        ):
+            raise ValueError(
+                "Timestamp must be timezone-aware"
+            )
+
+        timestamp = timestamp.astimezone(timezone.utc)
+
+        if (
+            self.last_timestamp is not None
+            and timestamp < self.last_timestamp
+        ):
+            raise ValueError("Out-of-order timestamp")
+
+        return timestamp
 
     def add_event(
         self,
@@ -47,13 +71,7 @@ class BehaviorDetector:
     ):
         """Add a filesystem event to the detection window."""
 
-        if timestamp is None:
-            timestamp = datetime.now(timezone.utc)
-
-        if timestamp.tzinfo is None:
-            raise ValueError(
-                "Timestamp must be timezone-aware"
-            )
+        timestamp = self._normalize_timestamp(timestamp)
 
         extension_changed = False
 
@@ -90,6 +108,8 @@ class BehaviorDetector:
     def _cleanup(self, now):
         """Remove events older than the configured window."""
 
+        now = self._normalize_timestamp(now)
+
         cutoff = now - timedelta(
             seconds=self.window_seconds
         )
@@ -97,19 +117,15 @@ class BehaviorDetector:
         self.events = deque(
             event
             for event in self.events
-            if cutoff <= event["timestamp"] <= now
+            if cutoff < event["timestamp"] <= now
         )
+
+        self.last_timestamp = now
 
     def analyze(self, now=None):
         """Evaluate suspicious filesystem behavior."""
 
-        if now is None:
-            now = datetime.now(timezone.utc)
-
-        if now.tzinfo is None:
-            raise ValueError(
-                "Timestamp must be timezone-aware"
-            )
+        now = self._normalize_timestamp(now)
 
         self._cleanup(now)
 

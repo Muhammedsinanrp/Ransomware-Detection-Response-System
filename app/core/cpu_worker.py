@@ -26,6 +26,8 @@ class CPUWorker:
         session_factory=None,
         telemetry_interval=0.0,
         telemetry_max_records=None,
+        write_detector=None,
+        max_cpu_identities=10000,
     ):
         interval = float(interval)
 
@@ -60,7 +62,17 @@ class CPUWorker:
             raise ValueError("Invalid telemetry retention limit")
 
         self.telemetry_max_records = telemetry_max_records
-        self.detector = CPUDetector(threshold=threshold)
+        self.detector = CPUDetector(
+            threshold=threshold,
+            max_identities=max_cpu_identities,
+        )
+
+        if write_detector is not None and not callable(
+            getattr(write_detector, "scan_new_alerts", None)
+        ):
+            raise ValueError("Invalid process write detector")
+
+        self.write_detector = write_detector
 
         self.stop_event = Event()
         self.thread = None
@@ -80,11 +92,30 @@ class CPUWorker:
 
         processes = None
 
-        if self.session_factory is None:
+        if (
+            self.session_factory is None
+            and self.write_detector is None
+        ):
             alerts = self.detector.scan_new_alerts()
         else:
             processes = list_processes()
             alerts = self.detector.scan_new_alerts(processes)
+
+        if self.write_detector is not None:
+            try:
+                write_alerts = self.write_detector.scan_new_alerts(
+                    processes
+                )
+                for write_alert in write_alerts:
+                    log_event(
+                        "alerts",
+                        f"SIMULATED DISK WRITE ANOMALY: {write_alert}",
+                    )
+            except Exception as error:
+                log_event(
+                    "errors",
+                    f"Disk-write detection failed: {error}",
+                )
 
         for alert in alerts:
             log_event(
@@ -119,6 +150,7 @@ class CPUWorker:
 
         if (
             processes is not None
+            and self.session_factory is not None
             and self._telemetry_due()
         ):
             self._last_telemetry_attempt = monotonic()

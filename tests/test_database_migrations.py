@@ -23,7 +23,7 @@ def test_fresh_database(tmp_path):
         with engine.connect() as conn:
             assert conn.exec_driver_sql(
                 "PRAGMA user_version"
-            ).scalar_one() == 2
+            ).scalar_one() == 4
 
             assert conn.exec_driver_sql(
                 "PRAGMA integrity_check"
@@ -80,7 +80,7 @@ def test_legacy_migration_preserves_records(tmp_path):
 
         assert conn.execute(
             "PRAGMA user_version"
-        ).fetchone() == (2,)
+        ).fetchone() == (4,)
 
 
 def test_unsupported_schema_version(tmp_path):

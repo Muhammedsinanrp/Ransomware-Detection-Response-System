@@ -15,6 +15,9 @@ def create_handler():
     config = MagicMock()
 
     config.monitoring.window_seconds = 60
+    config.monitoring.entropy_max_files = 10000
+    config.monitoring.entropy_min_files = 5
+    config.thresholds.average_entropy = 7.5
     config.thresholds.rapid_modifications = 5
     config.thresholds.mass_renames = 3
     config.thresholds.extension_changes = 10

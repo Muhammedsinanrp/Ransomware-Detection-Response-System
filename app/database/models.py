@@ -263,3 +263,110 @@ class ThreatScore(Base):
     simulation_mode: Mapped[bool] = mapped_column(
         Boolean, default=True
     )
+
+
+class DetectionReceipt(Base):
+    """Committed simulation detection identity mapping."""
+
+    __tablename__ = "detection_receipts"
+
+    __table_args__ = (
+        CheckConstraint(
+            "length(incoming_fingerprint) = 64 "
+            "AND incoming_fingerprint NOT GLOB '*[^0-9a-f]*'",
+            name="ck_detection_receipt_incoming",
+        ),
+        CheckConstraint(
+            "length(effective_fingerprint) = 64 "
+            "AND effective_fingerprint NOT GLOB '*[^0-9a-f]*'",
+            name="ck_detection_receipt_effective",
+        ),
+        CheckConstraint(
+            "outcome IN ('persisted', 'merged')",
+            name="ck_detection_receipt_outcome",
+        ),
+        CheckConstraint(
+            "simulation_mode = 1",
+            name="ck_detection_receipt_simulation",
+        ),
+        CheckConstraint(
+            "(outcome = 'persisted' AND "
+            "incoming_fingerprint = effective_fingerprint) "
+            "OR (outcome = 'merged' AND "
+            "incoming_fingerprint <> effective_fingerprint "
+            "AND incident_id IS NOT NULL)",
+            name="ck_detection_receipt_identity",
+        ),
+    )
+
+    incoming_fingerprint: Mapped[str] = mapped_column(
+        String(64), primary_key=True, nullable=False
+    )
+
+    effective_fingerprint: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+
+    outcome: Mapped[str] = mapped_column(
+        String(30), nullable=False
+    )
+
+    incident_id: Mapped[int | None] = mapped_column(
+        ForeignKey("incidents.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+
+    committed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )
+
+    simulation_mode: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+
+
+
+class DetectionPending(Base):
+    """Singleton durable simulation detection recovery identity."""
+
+    __tablename__ = "detection_pending"
+
+    __table_args__ = (
+        CheckConstraint(
+            "id = 1",
+            name="ck_detection_pending_singleton",
+        ),
+        CheckConstraint(
+            "length(fingerprint) = 64 "
+            "AND fingerprint NOT GLOB '*[^0-9a-f]*'",
+            name="ck_detection_pending_fingerprint",
+        ),
+        CheckConstraint(
+            "simulation_mode = 1",
+            name="ck_detection_pending_simulation",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        autoincrement=False,
+        nullable=False,
+    )
+
+    fingerprint: Mapped[str] = mapped_column(
+        String(64), nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )
+
+    simulation_mode: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )

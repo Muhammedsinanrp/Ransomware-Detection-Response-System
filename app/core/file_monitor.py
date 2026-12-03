@@ -15,10 +15,16 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from app.core.config import load_config
+from app.core.entropy_assessor import EntropyAssessor
+from app.core.aggregate_entropy_dispatcher import (
+    AggregateEntropyDispatcher,
+)
 from app.core.logging_config import setup_logging, log_event
 from app.detectors.event_analyzer import EventAnalyzer
+from app.detectors.bounded_behavior import BoundedBehaviorDetector
 from app.detectors.entropy_detector import EntropyDetector
 from app.core.cpu_worker import CPUWorker
+from app.detectors.process_write_detector import ProcessWriteDetector
 from app.core.incident_manager import IncidentManager
 from app.database.connection import (
     initialize_database,
@@ -291,12 +297,41 @@ def start_monitor():
         sandbox_path=sandbox_root,
     )
 
+    def report_behavior_overload(health):
+        log_event(
+            "errors",
+            "SIMULATED BEHAVIOR DETECTION DEGRADED: "
+            f"rejected_total={health['rejected_total']}; "
+            f"last_rejected_at={health['last_rejected_at']}; "
+            "behavior observation window incomplete",
+        )
+
+    behavior_detector = BoundedBehaviorDetector(
+        window_seconds=config.monitoring.window_seconds,
+        rapid_modifications_threshold=(
+            config.thresholds.rapid_modifications
+        ),
+        mass_renames_threshold=config.thresholds.mass_renames,
+        extension_changes_threshold=config.thresholds.extension_changes,
+        max_records=config.monitoring.behavior_max_records,
+        notification_seconds=(
+            config.monitoring.behavior_notification_seconds
+        ),
+        overload_callback=report_behavior_overload,
+    )
+
     analyzer = EventAnalyzer(
         config,
         entropy_detector=entropy_detector,
+        behavior_detector=behavior_detector,
     )
 
-    correlator = AlertCorrelator(config)
+    correlator = AlertCorrelator(
+        config,
+        max_process_scopes=(
+            config.monitoring.process_tracking_max_processes
+        ),
+    )
     dispatch_lock = Lock()
 
     engine = initialize_database(
@@ -314,6 +349,26 @@ def start_monitor():
             engine,
         )
 
+        aggregate_dispatcher = AggregateEntropyDispatcher(
+            config,
+            correlator,
+            incident_manager,
+            create_session_factory(engine),
+            dispatch_lock,
+            atomic_persistence=True,
+        )
+
+        entropy_assessor = EntropyAssessor(
+            analyzer,
+            interval=config.telemetry.entropy_assessment_interval_seconds,
+            dispatcher=aggregate_dispatcher,
+        )
+
+        log_event(
+            "system",
+            "SIMULATED aggregate entropy dispatch enabled",
+        )
+
         handler = RDRSFileHandler(
             analyzer=analyzer,
             correlator=correlator,
@@ -326,7 +381,24 @@ def start_monitor():
 
         observer = Observer()
 
+        write_detector = ProcessWriteDetector(
+            threshold=config.thresholds.disk_write_bytes_per_second,
+            consecutive_samples=(
+                config.thresholds.disk_write_consecutive_samples
+            ),
+            max_processes=(
+                config.monitoring.process_tracking_max_processes
+            ),
+            max_sample_gap=(
+                config.monitoring.process_tracking_max_sample_gap_seconds
+            ),
+        )
+
         cpu_worker = CPUWorker(
+            write_detector=write_detector,
+            max_cpu_identities=(
+                config.monitoring.process_tracking_max_processes
+            ),
             threshold=config.thresholds.cpu_spike_percent,
             interval=5.0,
             correlator=correlator,
@@ -339,6 +411,13 @@ def start_monitor():
             telemetry_max_records=(
                 config.telemetry.process_max_records
             ),
+        )
+
+        log_event(
+            "system",
+            "Simulation-only disk-write detection enabled: "
+            f"threshold={write_detector.threshold} bytes/s, "
+            f"samples={write_detector.consecutive_samples}",
         )
 
         log_event(
@@ -395,6 +474,7 @@ def start_monitor():
         cpu_worker.start()
 
         while observer.is_alive():
+            entropy_assessor.assess_if_due()
             observer.join(timeout=1)
 
     except KeyboardInterrupt:

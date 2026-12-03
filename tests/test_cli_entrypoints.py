@@ -47,11 +47,22 @@ def cli_environment(tmp_path, monkeypatch):
             recursive=True,
             entropy_sample_bytes=65536,
             window_seconds=60,
+            behavior_max_records=8500,
+            behavior_notification_seconds=35,
+            entropy_max_files=10000,
+            entropy_min_files=5,
+            process_tracking_max_processes=500,
+            process_tracking_max_sample_gap_seconds=30,
         ),
         thresholds=SimpleNamespace(
             high_entropy=7.5,
+            rapid_modifications=20,
+            mass_renames=10,
             extension_changes=10,
             cpu_spike_percent=85.0,
+            average_entropy=7.5,
+            disk_write_bytes_per_second=2097152,
+            disk_write_consecutive_samples=3,
         ),
         telemetry=config.TelemetrySettings(
             process_interval_seconds=30,
@@ -128,6 +139,7 @@ def cli_environment(tmp_path, monkeypatch):
         worker=worker,
         worker_factory=worker_factory,
         manager_factory=manager_factory,
+        analyzer_factory=analyzer_factory,
         correlator_factory=correlator_factory,
     )
 
@@ -217,11 +229,39 @@ def test_monitor_cli_entrypoint(
     env.observer_factory.assert_called_once_with()
     env.worker_factory.assert_called_once()
 
+    assert (
+        env.worker_factory.call_args.kwargs[
+            "max_cpu_identities"
+        ] == 500
+    )
+
     env.observer.schedule.assert_called_once()
 
     scheduled = env.observer.schedule.call_args
 
     handler = scheduled.args[0]
+
+    from app.detectors.bounded_behavior import (
+        BoundedBehaviorDetector,
+    )
+
+    env.analyzer_factory.assert_called_once()
+
+    analyzer_options = (
+        env.analyzer_factory.call_args.kwargs
+    )
+
+    behavior = analyzer_options["behavior_detector"]
+
+    assert isinstance(behavior, BoundedBehaviorDetector)
+    assert behavior.counter.max_records == 8500
+    assert behavior.health.notification_seconds == 35
+    assert behavior.window_seconds == 60
+    assert behavior.rapid_modifications_threshold == 20
+    assert behavior.mass_renames_threshold == 10
+    assert behavior.extension_changes_threshold == 10
+    assert callable(behavior.overload_callback)
+    assert handler.analyzer is env.analyzer_factory.return_value
 
     assert scheduled.args[1] == str(env.sandbox)
     assert scheduled.kwargs["recursive"] is True

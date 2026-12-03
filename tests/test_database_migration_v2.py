@@ -25,6 +25,8 @@ def fresh_database(tmp_path):
 def downgrade_to_v1(path):
     """Construct the previous schema using a disposable database."""
     with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP TABLE detection_pending")
+        conn.execute("DROP TABLE detection_receipts")
         conn.execute(f"DROP INDEX {INDEX}")
         conn.execute(
             "ALTER TABLE threat_scores DROP COLUMN fingerprint"
@@ -84,7 +86,7 @@ def test_v1_upgrade_preserves_records(tmp_path):
 
         assert conn.execute(
             "PRAGMA user_version"
-        ).fetchone() == (2,)
+        ).fetchone() == (4,)
 
         assert conn.execute(
             "PRAGMA integrity_check"

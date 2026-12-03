@@ -15,7 +15,61 @@ class MonitoringSettings(BaseModel):
     directories: list[str] = Field(min_length=1)
     recursive: bool
     entropy_sample_bytes: int = Field(gt=0)
-    window_seconds: int = Field(gt=0)
+    window_seconds: int = Field(
+        strict=True, ge=1, le=86400
+    )
+
+    behavior_max_records: int = Field(
+        default=10000,
+        strict=True,
+        ge=1,
+        le=1000000,
+    )
+
+    behavior_notification_seconds: int = Field(
+        default=30,
+        strict=True,
+        ge=1,
+        le=3600,
+    )
+
+    entropy_max_files: int = Field(
+        default=10000,
+        strict=True,
+        ge=1,
+        le=1000000,
+    )
+
+    entropy_min_files: int = Field(
+        default=5,
+        strict=True,
+        ge=1,
+        le=1000000,
+    )
+
+    process_tracking_max_processes: int = Field(
+        default=10000,
+        strict=True,
+        ge=1,
+        le=1000000,
+    )
+
+    process_tracking_max_sample_gap_seconds: int = Field(
+        default=60,
+        strict=True,
+        ge=1,
+        le=3600,
+    )
+
+
+
+    @model_validator(mode="after")
+    def validate_entropy_capacity(self):
+        if self.entropy_min_files > self.entropy_max_files:
+            raise ValueError(
+                "Minimum entropy files must not exceed capacity"
+            )
+        return self
 
 
 class ThresholdSettings(BaseModel):
@@ -23,7 +77,31 @@ class ThresholdSettings(BaseModel):
     mass_renames: int = Field(gt=0)
     extension_changes: int = Field(gt=0)
     high_entropy: float = Field(strict=True, gt=0, le=8)
+
+    average_entropy: float = Field(
+        default=7.5,
+        strict=True,
+        gt=0,
+        le=8,
+        allow_inf_nan=False,
+    )
     cpu_spike_percent: float = Field(strict=True, gt=0, le=100)
+
+    disk_write_bytes_per_second: int = Field(
+        default=10485760,
+        strict=True,
+        ge=1,
+        le=2**63 - 1,
+    )
+
+    disk_write_consecutive_samples: int = Field(
+        default=2,
+        strict=True,
+        ge=1,
+        le=100,
+    )
+
+
 
 
 class WeightSettings(BaseModel):
@@ -70,6 +148,13 @@ class TelemetrySettings(BaseModel):
         le=1000000,
     )
 
+    receipt_max_records: int = Field(
+        default=100000,
+        strict=True,
+        ge=1,
+        le=1000000,
+    )
+
     file_event_max_records: int = Field(
         default=100000,
         strict=True,
@@ -77,6 +162,7 @@ class TelemetrySettings(BaseModel):
         le=1000000,
     )
 
+    entropy_assessment_interval_seconds: int = Field(default=5, strict=True, ge=1, le=3600)
     process_interval_seconds: int = Field(
         default=30,
         strict=True,

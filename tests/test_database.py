@@ -34,6 +34,8 @@ def test_database_tables(db_engine):
         "alerts",
         "response_authorizations",
         "threat_scores",
+        "detection_receipts",
+        "detection_pending",
     }
 
 

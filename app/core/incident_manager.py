@@ -8,7 +8,16 @@ from copy import deepcopy
 from sqlalchemy import select, text
 
 from app.database.connection import create_session_factory
-from app.database.models import Incident
+from app.database.models import (
+    Incident, DetectionReceipt, DetectionPending,
+)
+from app.database.detection_identity import detection_fingerprint
+from app.database.detection_receipt_storage import (
+    stage_detection_receipt,
+)
+from app.database.detection_receipt_retention import (
+    prune_detection_receipts,
+)
 from app.database.detection_storage import persist_unique_detection
 from app.detectors.alert_correlator import AlertCorrelator
 from app.detectors.threat_scorer import ThreatScorer
@@ -32,6 +41,9 @@ class IncidentManager:
         self.alert_max_records = config.telemetry.alert_max_records
         self.threat_score_max_records = (
             config.telemetry.threat_score_max_records
+        )
+        self.receipt_max_records = (
+            config.telemetry.receipt_max_records
         )
 
     @staticmethod
@@ -428,151 +440,306 @@ class IncidentManager:
             threat_score_max_records=self.threat_score_max_records,
         )
 
+    def _persist_with_receipt(
+        self, session, data, incoming_fingerprint,
+        incident_id=None,
+    ):
+        """Stage detection telemetry and receipt atomically."""
+        effective_fingerprint = detection_fingerprint(data)
+
+        self._persist_detection(
+            session, data, incident_id=incident_id
+        )
+
+        receipt = stage_detection_receipt(
+            session,
+            incoming_fingerprint,
+            effective_fingerprint,
+            incident_id=incident_id,
+        )
+
+        prune_detection_receipts(
+            session,
+            self.receipt_max_records,
+            protected_fingerprint=incoming_fingerprint,
+        )
+
+        return receipt
+
+    def _receipt_replay_response(
+        self, session, receipt, data, incident, elapsed,
+    ):
+        """Preserve stale classification before receipt replay."""
+        if receipt.simulation_mode is not True:
+            raise RuntimeError("Invalid detection receipt")
+
+        linked = None
+
+        if receipt.incident_id is not None:
+            linked = session.get(
+                Incident, receipt.incident_id
+            )
+
+            if (
+                linked is None
+                or linked.simulation_mode is not True
+                or linked.scope != data["scope"]
+                or linked.scope_key != data["scope_key"]
+            ):
+                raise RuntimeError("Receipt incident mismatch")
+
+        is_low = data["severity"] == "low"
+
+        if elapsed is not None and elapsed < 0:
+            if is_low:
+                return self._response("skipped_low")
+
+            return self._response(
+                "ignored_stale", incident
+            )
+
+        if is_low and (
+            incident is None
+            or incident.status != "open"
+            or elapsed != 0
+        ):
+            return self._response("skipped_low")
+
+        if linked is None:
+            return self._response("skipped_low")
+
+        return self._response(
+            "ignored_duplicate", linked
+        )
+
     def process(self, result):
         """Validate and persist one correlated alert."""
 
         data = self._validate(result)
-
-        is_low = data["severity"] == "low"
+        incoming_fingerprint = detection_fingerprint(data)
 
         with self.session_factory() as session:
             try:
                 session.execute(text("BEGIN IMMEDIATE"))
 
-                statement = (
-                    select(Incident)
-                    .where(
-                        Incident.scope == data["scope"],
-                        Incident.scope_key == data["scope_key"],
-                        Incident.simulation_mode.is_(True),
+                response, commit_required = (
+                    self._process_transaction(
+                        session, data, incoming_fingerprint
                     )
-                    .order_by(
-                        Incident.last_seen.desc(),
-                        Incident.id.desc(),
-                    )
-                    .limit(1)
                 )
 
-                incident = session.scalars(statement).first()
-                now = data["timestamp"]
-                elapsed = None
-
-                if incident is not None and incident.last_seen is not None:
-                    previous = self._utc(incident.last_seen)
-                    elapsed = (now - previous).total_seconds()
-
-                    if is_low and (
-                        elapsed != 0
-                        or incident.status != "open"
-                    ):
-                        response = self._response("skipped_low")
-
-                        if elapsed < 0:
-                            session.rollback()
-                        else:
-                            self._persist_detection(session, data)
-                            session.commit()
-
-                        return response
-
-                    if elapsed < 0:
-                        response = self._response(
-                            "ignored_stale", incident
-                        )
-                        session.rollback()
-                        return response
-
-                    if elapsed == 0:
-                        if incident.status != "open":
-                            action = (
-                                "ignored_duplicate"
-                                if incident.evidence_json == data["evidence_json"]
-                                else "ignored_same_timestamp"
-                            )
-                        else:
-                            action = self._merge_same_timestamp(
-                                incident, data
-                            )
-
-                        if action != "updated":
-                            response = self._response(
-                                action, incident
-                            )
-                            session.rollback()
-                            return response
-
-                if is_low and (
-                    incident is None
-                    or incident.status != "open"
-                    or elapsed != 0
-                ):
-                    response = self._response("skipped_low")
-                    self._persist_detection(session, data)
+                if commit_required:
                     session.commit()
-                    return response
-
-                active = (
-                    incident is not None
-                    and incident.status == "open"
-                    and elapsed is not None
-                    and 0 <= elapsed < self.window_seconds
-                )
-
-                if active:
-                    incident.threat_score = max(
-                        incident.threat_score,
-                        data["score"],
-                    )
-
-                    incident.severity = self.scorer.classify(
-                        incident.threat_score
-                    )
-
-                    incident.last_seen = now
-                    incident.evidence_json = data["evidence_json"]
-                    incident.event_count += 1
-
-                    incident.description = (
-                        f"Simulated {incident.scope} incident; "
-                        f"peak score={incident.threat_score}"
-                    )
-
-                    action = "updated"
-
                 else:
-                    incident = Incident(
-                        timestamp=now,
-                        last_seen=now,
-                        severity=data["severity"],
-                        threat_score=data["score"],
-                        description=(
-                            f"Simulated {data['scope']} incident; "
-                            f"peak score={data['score']}"
-                        ),
-                        status="open",
-                        simulation_mode=True,
-                        scope=data["scope"],
-                        scope_key=data["scope_key"],
-                        evidence_json=data["evidence_json"],
-                        event_count=1,
-                    )
-
-                    session.add(incident)
-                    action = "created"
-
-                session.flush()
-
-                self._persist_detection(
-                    session,
-                    data,
-                    incident_id=incident.id,
-                )
-
-                response = self._response(action, incident)
-                session.commit()
+                    session.rollback()
 
                 return response
 
             except Exception:
                 session.rollback()
                 raise
+
+
+    def process_atomic(self, result):
+        """Process a detection in one SQLite write transaction.
+
+        Historical pending identities require separate
+        reconciliation. No new pending identity is created.
+        This method does not authorize response actions.
+        """
+        data = self._validate(result)
+        fingerprint = detection_fingerprint(data)
+
+        with self.session_factory() as session:
+            try:
+                session.execute(text("BEGIN IMMEDIATE"))
+
+                pending = session.get(DetectionPending, 1)
+
+                if pending is not None:
+                    raise RuntimeError(
+                        "Unresolved historical detection persistence"
+                    )
+
+                response, commit_required = (
+                    self._process_transaction(
+                        session, data, fingerprint
+                    )
+                )
+
+                if commit_required:
+                    session.commit()
+                else:
+                    session.rollback()
+
+                return response
+
+            except BaseException:
+                session.rollback()
+                raise
+
+    def _process_transaction(
+        self, session, data, incoming_fingerprint
+    ):
+        """Stage a detection in the caller's write transaction.
+
+        Return the response and whether staged changes
+        require a commit. The caller owns transaction
+        completion.
+        """
+        if not session.in_transaction():
+            raise RuntimeError("Existing transaction required")
+
+        is_low = data["severity"] == "low"
+
+        statement = (
+            select(Incident)
+            .where(
+                Incident.scope == data["scope"],
+                Incident.scope_key == data["scope_key"],
+                Incident.simulation_mode.is_(True),
+            )
+            .order_by(
+                Incident.last_seen.desc(),
+                Incident.id.desc(),
+            )
+            .limit(1)
+        )
+
+        incident = session.scalars(statement).first()
+        now = data["timestamp"]
+        elapsed = None
+
+        if incident is not None and incident.last_seen is not None:
+            previous = self._utc(incident.last_seen)
+            elapsed = (now - previous).total_seconds()
+
+        receipt = session.get(
+            DetectionReceipt, incoming_fingerprint
+        )
+
+        if receipt is not None:
+            response = self._receipt_replay_response(
+                session, receipt, data, incident, elapsed
+            )
+            commit_required = False
+            return response, commit_required
+
+        if incident is not None and incident.last_seen is not None:
+
+            if is_low and (
+                elapsed != 0
+                or incident.status != "open"
+            ):
+                response = self._response("skipped_low")
+
+                if elapsed < 0:
+                    commit_required = False
+                else:
+                    self._persist_with_receipt(
+                        session, data, incoming_fingerprint
+                    )
+                    commit_required = True
+
+                return response, commit_required
+
+            if elapsed < 0:
+                response = self._response(
+                    "ignored_stale", incident
+                )
+                commit_required = False
+                return response, commit_required
+
+            if elapsed == 0:
+                if incident.status != "open":
+                    action = (
+                        "ignored_duplicate"
+                        if incident.evidence_json == data["evidence_json"]
+                        else "ignored_same_timestamp"
+                    )
+                else:
+                    action = self._merge_same_timestamp(
+                        incident, data
+                    )
+
+                if action != "updated":
+                    response = self._response(
+                        action, incident
+                    )
+                    commit_required = False
+                    return response, commit_required
+
+        if is_low and (
+            incident is None
+            or incident.status != "open"
+            or elapsed != 0
+        ):
+            response = self._response("skipped_low")
+            self._persist_with_receipt(
+                session, data, incoming_fingerprint
+            )
+            commit_required = True
+            return response, commit_required
+
+        active = (
+            incident is not None
+            and incident.status == "open"
+            and elapsed is not None
+            and 0 <= elapsed < self.window_seconds
+        )
+
+        if active:
+            incident.threat_score = max(
+                incident.threat_score,
+                data["score"],
+            )
+
+            incident.severity = self.scorer.classify(
+                incident.threat_score
+            )
+
+            incident.last_seen = now
+            incident.evidence_json = data["evidence_json"]
+            incident.event_count += 1
+
+            incident.description = (
+                f"Simulated {incident.scope} incident; "
+                f"peak score={incident.threat_score}"
+            )
+
+            action = "updated"
+
+        else:
+            incident = Incident(
+                timestamp=now,
+                last_seen=now,
+                severity=data["severity"],
+                threat_score=data["score"],
+                description=(
+                    f"Simulated {data['scope']} incident; "
+                    f"peak score={data['score']}"
+                ),
+                status="open",
+                simulation_mode=True,
+                scope=data["scope"],
+                scope_key=data["scope_key"],
+                evidence_json=data["evidence_json"],
+                event_count=1,
+            )
+
+            session.add(incident)
+            action = "created"
+
+        session.flush()
+
+        self._persist_with_receipt(
+            session,
+            data,
+            incoming_fingerprint,
+            incident_id=incident.id,
+        )
+
+        response = self._response(action, incident)
+        commit_required = True
+
+        return response, commit_required
