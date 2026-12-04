@@ -38,4 +38,15 @@ jobs:
       - name: Build Docker image
         run: docker build -t rdrs:ci .
       - name: Run isolated tests
-        run: docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges rdrs:ci python -m pytest -q --tb=short -p no:cacheprovider
+        run: |
+          docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --user 1000:1000 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=2g,mode=1777 \
+            --tmpfs /opt/rdrs/data:rw,noexec,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700 \
+            --tmpfs /opt/rdrs/logs:rw,noexec,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=0700 \
+            rdrs:ci python -m pytest -q --tb=short \
+            -p no:cacheprovider --basetemp=/tmp/rdrs-tests

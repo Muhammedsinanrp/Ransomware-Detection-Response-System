@@ -4,8 +4,8 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-REST_API-009688)
 ![Docker](https://img.shields.io/badge/Docker-Containerized-2496ED)
 ![SQLite](https://img.shields.io/badge/Database-SQLite-003B57)
-![Tests](https://img.shields.io/badge/Verified_Tests-2681_passed-brightgreen)
-![Version](https://img.shields.io/badge/Version-1.0.0-blue)
+![Tests](https://img.shields.io/badge/Verified_Tests-5072_passed-brightgreen)
+![Version](https://img.shields.io/badge/Version-1.1.0--rc1-blue)
 ![Safety](https://img.shields.io/badge/Mode-Simulation_Only-orange)
 
 [![CI](https://github.com/Muhammedsinanrp/Ransomware-Detection-Response-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Muhammedsinanrp/Ransomware-Detection-Response-System/actions/workflows/ci.yml)
@@ -29,6 +29,14 @@ The project demonstrates SOC monitoring, detection engineering, incident investi
 - Interactive SOC dashboard
 - PDF incident reporting
 - Evidence preservation and authorization components
+- SHA-256 evidence integrity verification
+- Content-addressed evidence deduplication
+- Bounded behavior and process tracking
+- Transactional incident correlation and detection receipts
+- Event observation and provenance validation
+- Persistent execution identity validation components
+- Cross-process execution reservation safeguards
+- Read-only response planning components
 - Hardened Docker deployment
 - Automated regression testing
 
@@ -137,14 +145,22 @@ Native dashboard: http://127.0.0.1:8000
 
 | Verification | Result |
 |---|---|
-| Native regression tests | 2681 passed |
-| Docker regression tests | 2681 passed |
-| API integration tests | 35 passed |
-| Combined API and PDF coverage | 98% |
-| Simulated critical threat score | 95/100 |
-| Final Docker test duration | 49.75 seconds |
+| Native regression | 5,072 passed |
+| Docker regression | 5,072 passed |
+| Total successful test executions | 10,144 |
+| Final regression failures | 0 |
+| Native test duration | 65.27 seconds |
+| Docker test duration | 82.10 seconds |
+| Live isolated demonstration | Passed |
+| Demonstration threat score | 70/100 (Critical) |
+| Demonstration elapsed time | 3.05 seconds |
+| Demonstration file integrity | 30/30 files intact |
 
-These are recorded local verification results, not live CI metrics. One nonfatal dependency deprecation warning remains.
+Results recorded on December 4, 2026.
+These are local verification results, not live CI metrics.
+The demonstration elapsed time is not a formal MTTD benchmark.
+
+One nonfatal Starlette dependency deprecation warning remains.
 
 Run the regression suite:
 
@@ -167,12 +183,26 @@ Run the regression suite:
 - [System Architecture](docs/ARCHITECTURE.md)
 - [Security Policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
+- [v1.1.0 Release Validation](docs/RELEASE_VALIDATION_v1.1.0.md)
 
 ## Limitations
 
 RDRS is a defensive research and portfolio prototype, not production endpoint protection.
 
-Automatic containment remains disabled. Production authentication, trusted process attribution, response execution integration and complete crash recovery remain future work.
+Automatic containment remains disabled.
+
+Response planning, authorization and evidence preservation
+are implemented as separately tested components.
+Live response planning and automatic authorization claims
+are not enabled in the monitor startup pipeline.
+
+Production trust-anchor enrollment, authenticated remote
+access, trusted process attribution, response execution
+integration and complete crash recovery remain future work.
+
+RDRS is not a replacement for production EDR or antivirus
+software. Detection results are behavioral indicators,
+not proof of ransomware infection.
 
 Use only disposable sandbox files for testing. Do not execute real ransomware.
 
@@ -186,7 +216,7 @@ GitHub: https://github.com/Muhammedsinanrp
 
 ## Version
 
-1.0.0 — Simulation-only defensive prototype.
+1.1.0 release candidate — Simulation-only defensive prototype.
 
 ## License
 

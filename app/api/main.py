@@ -17,7 +17,7 @@ from app.reports.incident_pdf import generate_incident_pdf
 
 app = FastAPI(
     title="RDRS Security Operations API",
-    version="1.0.0",
+    version="1.1.0",
     description="Simulation-only ransomware monitoring.",
 )
 

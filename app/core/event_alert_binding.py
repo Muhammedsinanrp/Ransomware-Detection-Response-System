@@ -553,6 +553,9 @@ class EventAlertBindingValidator:
 
         from datetime import datetime, timezone, timedelta
         from app.detectors.threat_scorer import ThreatScorer
+        from app.detectors.aggregate_entropy_validation import (
+            validate_aggregate_entropy,
+        )
 
         thresholds = self._validate_configuration()
         snapshot = self.validate(binding)
@@ -623,7 +626,7 @@ class EventAlertBindingValidator:
 
         if (
             type(records) is not list
-            or not 1 <= len(records) <= 4
+            or not 1 <= len(records) <= 5
             or type(count) is not int
             or count != len(records)
         ):
@@ -634,7 +637,7 @@ class EventAlertBindingValidator:
         supported = self.REQUIRED_ALERT_FIELDS
         allowed_types = (
             EventAlertBinding.ALLOWED_ALERT_TYPES
-            | {"high_entropy"}
+            | {"high_entropy", "average_high_entropy"}
         )
 
         seen = set()
@@ -725,6 +728,21 @@ class EventAlertBindingValidator:
                     raise EventAlertBindingError(
                         "Invalid behavior evidence schema"
                     )
+
+            if kind == "average_high_entropy":
+                try:
+                    validate_aggregate_entropy(
+                        alert,
+                        self.config,
+                    )
+                except (
+                    ValueError,
+                    TypeError,
+                    OverflowError,
+                ) as error:
+                    raise EventAlertBindingError(
+                        "Invalid aggregate entropy evidence"
+                    ) from error
 
             if kind != snapshot.alert_type:
                 continue

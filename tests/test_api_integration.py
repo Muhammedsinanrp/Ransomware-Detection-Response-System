@@ -277,3 +277,41 @@ def test_unexpected_database_path(environment):
         original.replace("data/rdrs.db", "data/other.db")
     )
     assert client.get("/api/health").status_code == 503
+
+
+
+def test_incident_simulation_serialization(environment):
+    client, _ = environment
+
+    response = client.get("/api/incidents")
+    assert response.status_code == 200
+
+    incidents = response.json()
+    assert len(incidents) == 2
+
+    for incident in incidents:
+        value = incident["simulation_mode"]
+        assert type(value) is int
+        assert value == 1
+
+        detail = client.get(
+            f"/api/incidents/{incident['id']}"
+        )
+
+        assert detail.status_code == 200
+        assert type(detail.json()["simulation_mode"]) is int
+        assert detail.json()["simulation_mode"] == 1
+
+
+def test_dashboard_simulation_safety_indicators(environment):
+    client, _ = environment
+
+    response = client.get("/")
+    assert response.status_code == 200
+
+    for indicator in (
+        "SIMULATION MODE",
+        "Automatic containment: disabled",
+        "Dashboard database access: read-only",
+    ):
+        assert indicator in response.text

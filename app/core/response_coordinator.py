@@ -467,6 +467,13 @@ class ResponseCoordinator:
             alert = record["alert"]
             kind = alert["type"]
 
+            if kind == "average_high_entropy":
+                skipped.append({
+                    "type": kind,
+                    "reason": "Aggregate evidence has no file provenance",
+                })
+                continue
+
             if kind == "high_entropy":
                 skipped.append({
                     "type": kind,
@@ -660,6 +667,50 @@ class ResponseCoordinator:
             "skipped": skipped,
             "rejected": rejected,
             "simulation_mode": True,
+        }
+
+
+    def plan(self, correlation_result, incident_response):
+        """Prepare a read-only simulation response plan.
+
+        Planning does not grant execution permission, reserve
+        execution, transition authorization, or copy evidence.
+        """
+        from copy import deepcopy
+
+        self._validate_configuration()
+
+        selection = self._select_evidence_candidates(
+            correlation_result,
+            incident_response,
+        )
+
+        candidates = selection["candidates"]
+        rejected = selection["rejected"]
+
+        if rejected:
+            status = "blocked"
+            candidates = []
+        elif not candidates:
+            status = "no_candidates"
+        else:
+            status = "review_required"
+
+        self._validate_configuration()
+
+        return {
+            "incident_id": selection["incident_id"],
+            "event_count": selection["event_count"],
+            "current_score": selection["current_score"],
+            "status": status,
+            "candidate_count": len(candidates),
+            "candidates": deepcopy(candidates),
+            "skipped": deepcopy(selection["skipped"]),
+            "rejected": deepcopy(rejected),
+            "simulation_mode": True,
+            "execution_enabled": False,
+            "automatic_response": False,
+            "authorization_granted": False,
         }
 
     def process(self, correlation_result, incident_response):

@@ -267,7 +267,17 @@ class AuthorizationRepository:
 
     MAX_CLAIM_DELAY = timedelta(seconds=5)
 
-    def __init__(self, config, coordinator):
+    def __init__(
+        self, config, coordinator, *,
+        require_clear=False,
+    ):
+        if type(require_clear) is not bool:
+            raise AuthorizationRepositoryError(
+                "Invalid authorization safety policy"
+            )
+
+        self._require_clear = require_clear
+
         if type(coordinator) is not ResponseCoordinator:
             raise AuthorizationRepositoryError(
                 "Valid response coordinator required"
@@ -603,6 +613,73 @@ class AuthorizationRepository:
         return authorization
 
 
+
+    def _require_clear_authorizations(self, session):
+        """Reject unresolved or invalid authorization states."""
+
+        self._validate_dependencies()
+        self._guard.validate_session(self._manager, session)
+        self._validate_storage_schema(session)
+
+        rows = session.execute(
+            text(
+                "SELECT status, simulation_mode, COUNT(*) "
+                "FROM main.response_authorizations "
+                "GROUP BY status, simulation_mode"
+            )
+        ).all()
+
+        allowed = {
+            "claimed",
+            "executing",
+            "recovery_required",
+            "completed",
+            "failed",
+        }
+
+        for status, simulation_mode, count in rows:
+            if (
+                type(status) is not str
+                or status not in allowed
+                or type(simulation_mode) is not int
+                or simulation_mode != 1
+                or type(count) is not int
+                or count < 1
+            ):
+                raise AuthorizationRepositoryError(
+                    "Invalid persisted authorization state"
+                )
+
+            if status not in {"completed", "failed"}:
+                raise AuthorizationRepositoryError(
+                    "Unresolved authorization requires review"
+                )
+
+
+    def require_safe_startup(self):
+        """Assess startup safety using a trusted database session."""
+
+        self._validate_dependencies()
+
+        with self._factory() as session:
+            try:
+                session.execute(text("BEGIN"))
+
+                self._require_clear_authorizations(session)
+
+                self._validate_dependencies()
+                self._guard.validate_session(
+                    self._manager,
+                    session,
+                )
+
+            finally:
+                session.rollback()
+
+        self._validate_dependencies()
+
+        return True
+
     def _claim_authorization(
         self,
         binding,
@@ -626,6 +703,9 @@ class AuthorizationRepository:
         try:
             try:
                 session.execute(text("BEGIN IMMEDIATE"))
+
+                if self._require_clear:
+                    self._require_clear_authorizations(session)
 
                 authorization = self._build_authorization(
                     session,

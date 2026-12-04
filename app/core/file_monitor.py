@@ -15,6 +15,13 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from app.core.config import load_config
+from app.core.safe_observation import SafeObservation
+from app.core.event_observation_capture import (
+    EventObservationCapture,
+)
+from app.core.event_alert_binding import (
+    EventAlertBindingValidator,
+)
 from app.core.entropy_assessor import EntropyAssessor
 from app.core.aggregate_entropy_dispatcher import (
     AggregateEntropyDispatcher,
@@ -45,6 +52,9 @@ class RDRSFileHandler(FileSystemEventHandler):
         session_factory=None,
         sandbox_root=None,
         event_max_records=100000,
+        observation_adapter=None,
+        binding_validator=None,
+        incident_authorization=None,
     ):
         super().__init__()
 
@@ -70,6 +80,122 @@ class RDRSFileHandler(FileSystemEventHandler):
         self.session_factory = session_factory
         self.sandbox_root = sandbox_root
         self.event_max_records = event_max_records
+
+        if observation_adapter is not None:
+            if session_factory is None or sandbox_root is None:
+                raise ValueError(
+                    "Observation capture requires sandbox telemetry"
+                )
+            if not callable(
+                getattr(observation_adapter, "observe", None)
+            ):
+                raise ValueError("Invalid observation adapter")
+
+        self.observation_adapter = observation_adapter
+
+        if binding_validator is not None:
+            if (
+                observation_adapter is None
+                or correlator is None
+                or dispatch_lock is None
+            ):
+                raise ValueError(
+                    "Binding requires observation and synchronized correlation"
+                )
+
+            for method in ("bind", "validate_correlation"):
+                if not callable(
+                    getattr(binding_validator, method, None)
+                ):
+                    raise ValueError("Invalid binding validator")
+
+        self.binding_validator = binding_validator
+
+        if incident_authorization is not None:
+            if (
+                binding_validator is None
+                or incident_manager is None
+                or dispatch_lock is None
+            ):
+                raise ValueError(
+                    "Authorization requires binding and incident persistence"
+                )
+
+            if not callable(
+                getattr(incident_authorization, "claim", None)
+            ):
+                raise ValueError(
+                    "Invalid incident authorization adapter"
+                )
+
+        self.incident_authorization = incident_authorization
+
+    def bind_observation(
+        self, observation, alert, result, correlated_at
+    ):
+        """Validate event-local provenance without authorizing response."""
+        if observation is None or self.binding_validator is None:
+            return None
+
+        try:
+            if alert.get("type") not in (
+                "rapid_modifications",
+                "mass_renames",
+                "mass_extension_changes",
+            ):
+                return None
+
+            binding = self.binding_validator.bind(
+                observation,
+                alert,
+                correlated_at=correlated_at,
+            )
+
+            return self.binding_validator.validate_correlation(
+                binding,
+                result,
+            )
+
+        except Exception:
+            try:
+                log_event(
+                    "errors",
+                    "SIMULATED EVENT BINDING REJECTED: "
+                    "response authorization unavailable",
+                )
+            except Exception:
+                pass
+
+            return None
+
+    def claim_incident(self, binding, result, response):
+        """Submit a committed claim without executing a response."""
+
+        if (
+            self.incident_authorization is None
+            or binding is None
+            or response is None
+        ):
+            return None
+
+        try:
+            return self.incident_authorization.claim(
+                binding,
+                result,
+                response,
+            )
+
+        except Exception:
+            try:
+                log_event(
+                    "errors",
+                    "SIMULATED INCIDENT AUTHORIZATION REJECTED: "
+                    "response execution unavailable",
+                )
+            except Exception:
+                pass
+
+            return None
 
     def record_event(
         self,
@@ -127,6 +253,15 @@ class RDRSFileHandler(FileSystemEventHandler):
                 )
                 return
 
+        observation = None
+
+        if self.observation_adapter is not None:
+            observation = self.observation_adapter.observe(
+                event_type,
+                file_path,
+                destination_path=destination_path,
+            )
+
         if self.analyzer is None:
             alerts = []
         elif telemetry_enabled:
@@ -162,7 +297,15 @@ class RDRSFileHandler(FileSystemEventHandler):
                     else nullcontext()
                 ):
                     try:
-                        result = self.correlator.ingest(alert)
+                        correlated_at = None
+
+                        if self.binding_validator is not None:
+                            correlated_at = datetime.now(timezone.utc)
+                            result = self.correlator.ingest(
+                                alert, correlated_at
+                            )
+                        else:
+                            result = self.correlator.ingest(alert)
 
                         log_event(
                             "alerts",
@@ -177,8 +320,21 @@ class RDRSFileHandler(FileSystemEventHandler):
                         )
                         continue
 
+                    binding = self.bind_observation(
+                        observation,
+                        alert,
+                        result,
+                        correlated_at,
+                    )
+
                     if self.incident_manager is not None:
-                        self.persist_incident(result)
+                        response = self.persist_incident(result)
+
+                        self.claim_incident(
+                            binding,
+                            result,
+                            response,
+                        )
 
         if telemetry_enabled:
             self.record_event(
@@ -369,6 +525,35 @@ def start_monitor():
             "SIMULATED aggregate entropy dispatch enabled",
         )
 
+        observation_adapter = None
+        binding_validator = None
+
+        try:
+            observation_adapter = SafeObservation(
+                EventObservationCapture(config)
+            )
+
+            binding_validator = EventAlertBindingValidator(
+                config
+            )
+
+        except Exception:
+            observation_adapter = None
+            binding_validator = None
+
+            log_event(
+                "errors",
+                "SIMULATED PROVENANCE INITIALIZATION REJECTED: "
+                "monitoring continues without evidence authorization",
+            )
+
+        else:
+            log_event(
+                "system",
+                "SIMULATED event provenance validation enabled; "
+                "response execution disabled",
+            )
+
         handler = RDRSFileHandler(
             analyzer=analyzer,
             correlator=correlator,
@@ -377,6 +562,8 @@ def start_monitor():
             session_factory=create_session_factory(engine),
             sandbox_root=sandbox_root,
             event_max_records=config.telemetry.file_event_max_records,
+            observation_adapter=observation_adapter,
+            binding_validator=binding_validator,
         )
 
         observer = Observer()

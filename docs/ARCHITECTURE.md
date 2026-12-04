@@ -21,4 +21,42 @@ The monitor runs without network access. The API uses a read-only data volume an
 
 ## Response Architecture
 
-Evidence preservation and authorization components exist, but automatic response execution is disabled.
+The response subsystem contains independently tested
+authorization, evidence preservation and execution safety
+components.
+
+### Response security components
+
+1. Event observation and provenance capture.
+2. Committed event-to-incident binding validation.
+3. Authorization repository and lifecycle checks.
+4. Read-only response candidate planning.
+5. Persistent execution identity validation.
+6. Exclusive cross-process execution reservation.
+7. Evidence integrity and audit components.
+
+These components do not form an enabled automatic
+execution pipeline. Live monitoring does not initiate
+response planning or authorization claims.
+
+### Trust boundaries
+
+- Monitoring is restricted to the simulation sandbox.
+- The API accesses SQLite through read-only connections.
+- The Docker monitor has no external network access.
+- Containers run without root privileges.
+- Linux capabilities are dropped.
+- The API is exposed on localhost only.
+- Production execution trust anchors are not enrolled.
+
+### Failure handling
+
+Authorization uncertainty and unresolved execution
+reservations are designed to block further execution.
+Complete crash recovery and production-grade tamper
+resistance are outside the current release scope.
+
+### Release validation
+
+See [Release Validation](RELEASE_VALIDATION_v1.1.0.md)
+for recorded regression and live demonstration results.

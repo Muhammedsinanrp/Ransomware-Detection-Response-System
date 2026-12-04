@@ -777,3 +777,229 @@ def test_session_bound_alternate_database_rejected(environment):
 
     assert digest(env.trusted) == trusted_before
     assert digest(env.alternate) == alternate_before
+
+
+def test_aggregate_candidate_selection(environment):
+    env = environment
+    correlator = AlertCorrelator(env.config)
+    start = datetime.now(timezone.utc)
+
+    source = env.root / "data/sandbox/sample.txt"
+    destination = env.root / "data/sandbox/sample.simulated"
+
+    aggregate = {
+        "type": "average_high_entropy",
+        "window_seconds": env.config.monitoring.window_seconds,
+        "sample_count": env.config.monitoring.entropy_min_files,
+        "average_entropy": 7.9,
+        "maximum_entropy": 7.9,
+        "minimum_entropy": 7.9,
+        "simulation_mode": True,
+        "threshold": env.manager.thresholds["average_entropy"],
+        "minimum_files": env.config.monitoring.entropy_min_files,
+        "maximum_files": env.config.monitoring.entropy_max_files,
+        "sufficient_samples": True,
+        "detected": True,
+    }
+
+    individual = {
+        "type": "high_entropy",
+        "file_path": str(source),
+        "entropy": 7.9,
+        "threshold": env.manager.thresholds["high_entropy"],
+        "detected": True,
+        "simulation_mode": True,
+    }
+
+    rapid = {
+        "type": "rapid_modifications",
+        "file_path": str(source),
+        "destination_path": None,
+        "total_events": 20,
+        "modifications": 20,
+        "renames": 0,
+        "extension_changes": 0,
+        "simulation_mode": True,
+    }
+
+    rename = dict(
+        rapid,
+        type="mass_renames",
+        destination_path=str(destination),
+        total_events=20,
+        modifications=0,
+        renames=20,
+        extension_changes=20,
+    )
+
+    correlator.ingest(aggregate, start)
+    correlator.ingest(individual, start)
+    correlator.ingest(rapid, start)
+    correlator.ingest(rename, start)
+
+    result = correlator.ingest(
+        dict(rename, type="mass_extension_changes"),
+        start + timedelta(seconds=1),
+    )
+
+    assert result["evidence_count"] == 5
+    assert result["threat_score"] == 95
+    assert result["severity"] == "critical"
+
+    response = env.manager.process(deepcopy(result))
+
+    assert response["action"] == "created"
+    assert response["severity"] == "critical"
+
+    before = deepcopy(result)
+    response_before = deepcopy(response)
+    database_hash = digest(env.trusted)
+
+    selected = env.coordinator._select_evidence_candidates(
+        result,
+        response,
+    )
+
+    assert selected["simulation_mode"] is True
+    assert selected["current_score"] == 95
+    assert selected["incident_id"] == response["incident_id"]
+    assert selected["rejected"] == []
+
+    assert {
+        item["type"]: item["reason"]
+        for item in selected["skipped"]
+    } == {
+        "average_high_entropy":
+            "Aggregate evidence has no file provenance",
+        "high_entropy":
+            "Original path provenance unavailable",
+    }
+
+    candidates = {
+        item["source_relative_path"]: item
+        for item in selected["candidates"]
+    }
+
+    assert len(candidates) == 2
+
+    assert set(candidates) == {
+        "data/sandbox/sample.txt",
+        "data/sandbox/sample.simulated",
+    }
+
+    assert candidates[
+        "data/sandbox/sample.txt"
+    ]["evidence_types"] == ["rapid_modifications"]
+
+    assert set(candidates[
+        "data/sandbox/sample.simulated"
+    ]["evidence_types"]) == {
+        "mass_renames",
+        "mass_extension_changes",
+    }
+
+    for candidate in candidates.values():
+        assert candidate["simulation_mode"] is True
+        assert len(candidate["source_signature"]) == 7
+        assert "average_high_entropy" not in candidate["evidence_types"]
+        assert "high_entropy" not in candidate["evidence_types"]
+
+    assert result == before
+    assert response == response_before
+    assert digest(env.trusted) == database_hash
+
+    assert not list(
+        (env.root / "data/quarantine").iterdir()
+    )
+
+
+@pytest.mark.parametrize("unsafe_kind", [
+    "symlink",
+    "hardlink",
+])
+def test_candidate_selection_rejects_unsafe_file(
+    environment,
+    unsafe_kind,
+):
+    env = environment
+    response = commit_incident(env)
+
+    source = env.root / "data/sandbox/sample.txt"
+    destination = env.root / "data/sandbox/sample.simulated"
+
+    original_bytes = destination.read_bytes()
+    backup = env.root / "data/sandbox/backup.simulated"
+
+    destination.rename(backup)
+
+    try:
+        if unsafe_kind == "symlink":
+            destination.symlink_to(source)
+        else:
+            destination.hardlink_to(source)
+
+        database_hash = digest(env.trusted)
+
+        selected = env.coordinator._select_evidence_candidates(
+            deepcopy(env.critical),
+            deepcopy(response),
+        )
+
+        assert selected["simulation_mode"] is True
+        assert selected["candidates"] == []
+        assert selected["rejected"]
+        assert digest(env.trusted) == database_hash
+
+        assert not list(
+            (env.root / "data/quarantine").iterdir()
+        )
+
+    finally:
+        if destination.is_symlink() or destination.exists():
+            destination.unlink()
+
+        backup.rename(destination)
+
+    assert destination.read_bytes() == original_bytes
+
+
+def test_candidate_selection_missing_file_is_safe(
+    environment,
+):
+    env = environment
+    response = commit_incident(env)
+
+    destination = env.root / "data/sandbox/sample.simulated"
+    backup = env.root / "data/sandbox/backup.simulated"
+
+    destination.rename(backup)
+
+    try:
+        database_hash = digest(env.trusted)
+
+        selected = env.coordinator._select_evidence_candidates(
+            deepcopy(env.critical),
+            deepcopy(response),
+        )
+
+        assert selected["simulation_mode"] is True
+
+        assert all(
+            item["source_relative_path"]
+            != "data/sandbox/sample.simulated"
+            for item in selected["candidates"]
+        )
+
+        assert selected["skipped"] or selected["rejected"]
+
+        if selected["rejected"]:
+            assert selected["candidates"] == []
+
+        assert digest(env.trusted) == database_hash
+
+        assert not list(
+            (env.root / "data/quarantine").iterdir()
+        )
+
+    finally:
+        backup.rename(destination)

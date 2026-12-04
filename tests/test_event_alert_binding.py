@@ -972,8 +972,8 @@ def test_invalid_correlation_evidence_container(correlation_environment, value):
 
 def test_excessive_correlation_evidence(correlation_environment):
     result = deepcopy(correlation_environment.result)
-    result["evidence"] *= 5
-    result["evidence_count"] = 5
+    result["evidence"] *= 6
+    result["evidence_count"] = 6
 
     with pytest.raises(
         EventAlertBindingError,
@@ -1302,3 +1302,156 @@ def test_superseded_correlation_rejected(correlation_environment):
         match="Correlation evidence outside current window",
     ):
         validate_correlation(ctx, newer)
+
+
+# Phase 5: Aggregate entropy is contextual evidence only.
+
+@pytest.fixture
+def aggregate_binding_environment(environment):
+    env = environment
+    current = env.binding.correlated_at
+    correlator = AlertCorrelator(env.config)
+
+    aggregate = {
+        "type": "average_high_entropy",
+        "window_seconds": env.config.monitoring.window_seconds,
+        "sample_count": env.config.monitoring.entropy_min_files,
+        "average_entropy": 7.9,
+        "maximum_entropy": 7.9,
+        "minimum_entropy": 7.9,
+        "simulation_mode": True,
+        "threshold": 7.5,
+        "minimum_files": env.config.monitoring.entropy_min_files,
+        "maximum_files": env.config.monitoring.entropy_max_files,
+        "sufficient_samples": True,
+        "detected": True,
+    }
+
+    historical = current - timedelta(seconds=2)
+
+    correlator.ingest(aggregate, historical)
+
+    correlator.ingest({
+        "type": "high_entropy",
+        "file_path": str(env.source),
+        "detected": True,
+        "simulation_mode": True,
+    }, historical)
+
+    rename = dict(
+        env.alert,
+        type="mass_renames",
+        destination_path=str(
+            env.root / "data/sandbox/sample.locked"
+        ),
+        total_events=20,
+        modifications=0,
+        renames=20,
+        extension_changes=20,
+    )
+
+    correlator.ingest(rename, historical)
+
+    correlator.ingest(
+        dict(rename, type="mass_extension_changes"),
+        historical,
+    )
+
+    result = correlator.ingest(env.alert, current)
+
+    assert result["evidence_count"] == 5
+    assert result["threat_score"] == 95
+    assert result["severity"] == "critical"
+
+    return SimpleNamespace(
+        env=env,
+        result=result,
+        aggregate=aggregate,
+    )
+
+
+def test_valid_five_record_aggregate_binding(
+    aggregate_binding_environment,
+):
+    ctx = aggregate_binding_environment
+    original = deepcopy(ctx.result)
+
+    assert validate_correlation(ctx) == ctx.env.binding
+    assert ctx.result == original
+
+
+@pytest.mark.parametrize("field,value", [
+    ("average_entropy", 9.0),
+    ("average_entropy", -1.0),
+    ("average_entropy", float("nan")),
+    ("average_entropy", True),
+    ("sample_count", 0),
+    ("sample_count", True),
+    ("detected", False),
+    ("sufficient_samples", False),
+    ("simulation_mode", False),
+    ("threshold", 0.0),
+    ("window_seconds", 120),
+    ("minimum_files", 0),
+    ("maximum_files", 0),
+    ("maximum_entropy", 7.0),
+    ("minimum_entropy", 8.0),
+    ("file_path", "/etc/passwd"),
+])
+def test_malformed_aggregate_binding_rejected(
+    aggregate_binding_environment,
+    field,
+    value,
+):
+    ctx = aggregate_binding_environment
+    result = deepcopy(ctx.result)
+
+    for record in result["evidence"]:
+        if record["alert"]["type"] == "average_high_entropy":
+            record["alert"][field] = value
+            break
+    else:
+        pytest.fail("Aggregate evidence missing")
+
+    with pytest.raises(EventAlertBindingError):
+        validate_correlation(ctx, result)
+
+
+def test_aggregate_cannot_create_independent_binding(
+    aggregate_binding_environment,
+):
+    ctx = aggregate_binding_environment
+
+    with pytest.raises(EventAlertBindingError):
+        ctx.env.validator.bind(
+            ctx.env.observation,
+            ctx.aggregate,
+            correlated_at=ctx.env.binding.correlated_at,
+        )
+
+
+def test_duplicate_aggregate_binding_rejected(
+    aggregate_binding_environment,
+):
+    ctx = aggregate_binding_environment
+    result = deepcopy(ctx.result)
+
+    aggregate = next(
+        record for record in result["evidence"]
+        if record["alert"]["type"] == "average_high_entropy"
+    )
+
+    result["evidence"] = [
+        record for record in result["evidence"]
+        if record["alert"]["type"] != "high_entropy"
+    ]
+
+    result["evidence"].append(deepcopy(aggregate))
+
+    assert len(result["evidence"]) == 5
+
+    with pytest.raises(
+        EventAlertBindingError,
+        match="Invalid or duplicate evidence type",
+    ):
+        validate_correlation(ctx, result)
